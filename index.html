@@ -8,6 +8,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
   <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.110.1"></script>
   <script>
     tailwind.config = {
       theme: {
@@ -1645,8 +1646,13 @@
       document.getElementById('co-account').innerHTML = `Signed in as <b>${esc(user.name)}</b> (${esc(user.email)})`;
       const nameEl = document.getElementById('co-name');
       const phoneEl = document.getElementById('co-phone');
-      if (!nameEl.value) nameEl.value = user.name;
-      if (!phoneEl.value) phoneEl.value = user.phone;
+      const form = document.getElementById('checkout-form');
+      if (form.dataset.uid !== user.id) {
+        form.reset();
+        nameEl.value = user.name;
+        phoneEl.value = user.phone;
+        form.dataset.uid = user.id;
+      }
       const subtotal = state.cart.reduce((sum, item) => sum + item.price * item.qty, 0);
       document.getElementById('co-total').textContent = formatNaira(subtotal);
       document.getElementById('checkout-modal').classList.remove('hidden');
@@ -1658,17 +1664,19 @@
       document.getElementById('checkout-modal').classList.remove('flex');
     }
 
-    function submitOrder(e) {
+    async function submitOrder(e) {
       e.preventDefault();
       if (!currentUser()) { closeCheckout(); pendingCheckout = true; openAuth('login'); return; }
       if (!state.cart.length) return showToast('Your cart is empty', 'error');
-      const order = createOrderFromCart({
+      if (!requireSb()) return;
+      const btn = e.submitter || e.target.querySelector('button[type=submit]');
+      const order = await busy(btn, 'Creating your order…', () => createOrderFromCart({
         name: document.getElementById('co-name').value.trim(),
         phone: document.getElementById('co-phone').value.trim(),
         hub: document.getElementById('co-hub').value,
         address: document.getElementById('co-address').value.trim()
-      });
-      if (!order) return showToast('Could not create your order. Please try again.', 'error');
+      }));
+      if (!order) return;
       closeCheckout();
       closeCart();
       openPayment(order.id);
@@ -1801,95 +1809,51 @@
 
 
     /* =====================================================================
-       KERIFAX ACCOUNTS, BANK-TRANSFER CHECKOUT & ADMIN CONSOLE
-       ---------------------------------------------------------------------
-       IMPORTANT: This page has no server, so everything below is stored in
-       the browser (localStorage). The admin console therefore only sees
-       accounts and orders created in the SAME browser on the SAME device.
-       To see every customer's orders from anywhere, connect the DB object
-       below to a backend (e.g. Firebase or Supabase). Every read/write
-       goes through DB, so that is the only part that needs to change.
+       KERIFAX ACCOUNTS, BANK-TRANSFER CHECKOUT & ADMIN CONSOLE (Supabase)
+       Data lives in Supabase, so every customer's orders reach the admin
+       dashboard from any device. Security rules are enforced in the
+       database (see supabase-setup.sql), not in this page.
        ===================================================================== */
 
-    const PAYMENT_ACCOUNT = {
-      bank: 'Ecobank Nigeria',
-      number: '2900075275',
-      name: 'Kerifax Nig Ltd'
-    };
-    const PAYMENT_WINDOW_MS = 10 * 60 * 1000; // 10 minutes
+    const SUPABASE_URL = 'https://ufjyefjuqelwviqxwiya.supabase.co';
+    // Publishable key: safe to be public. NEVER put the secret key in this file.
+    const SUPABASE_KEY = 'sb_publishable_BBV84ZewHMhzI3GLIfRqlg_QAgwGM5k';
 
-    // Admin login. Default password: Kerifax#Admin26 (change it in Admin → Settings).
+    const PAYMENT_ACCOUNT = { bank: 'Ecobank Nigeria', number: '2900075275', name: 'Kerifax Nig Ltd' };
+    const PAYMENT_WINDOW_MS = 10 * 60 * 1000;
     const ADMIN_EMAIL = 'kerifaxnigltd@gmail.com';
-    const ADMIN_DEFAULT_HASH = 'f3b0e663d08519f783620855cf10a1cf6b4d8e7c59644730fbacef6469e7bb58';
 
-    const DB = {
-      _get(key, fallback) {
-        try { const v = localStorage.getItem(key); return v ? JSON.parse(v) : fallback; } catch (e) { return fallback; }
-      },
-      _set(key, value) {
-        try { localStorage.setItem(key, JSON.stringify(value)); return true; }
-        catch (e) { console.error('Storage error', e); return false; }
-      },
-      users() { return this._get('kfx_users_v1', []); },
-      saveUsers(list) { return this._set('kfx_users_v1', list); },
-      orders() { return this._get('kfx_orders_v1', []); },
-      saveOrders(list) { return this._set('kfx_orders_v1', list); },
-      getOrder(id) { return this.orders().find(o => o.id === id) || null; },
-      updateOrder(id, patch) {
-        const list = this.orders();
-        const i = list.findIndex(o => o.id === id);
-        if (i < 0) return null;
-        list[i] = { ...list[i], ...patch };
-        return this.saveOrders(list) ? list[i] : null;
-      },
-      receipt(orderId) { return this._get('kfx_receipt_' + orderId, null); },
-      saveReceipt(orderId, data) { return this._set('kfx_receipt_' + orderId, data); },
-      session() { return this._get('kfx_session_v1', null); },
-      setSession(s) { if (s) this._set('kfx_session_v1', s); else { try { localStorage.removeItem('kfx_session_v1'); } catch (e) {} } },
-      adminHash() { return this._get('kfx_admin_hash_v1', ADMIN_DEFAULT_HASH); },
-      setAdminHash(h) { return this._set('kfx_admin_hash_v1', h); }
-    };
+    let sb = null;
+    try {
+      sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY, {
+        auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true }
+      });
+    } catch (e) {
+      console.error('Supabase failed to load', e);
+    }
+    function requireSb() {
+      if (!sb) { showToast('Connection problem. Please check your internet and refresh the page.', 'error'); return false; }
+      return true;
+    }
 
     // ---------- helpers ----------
     function esc(s) {
       return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
     }
-
-    async function sha256(text) {
-      if (window.crypto && crypto.subtle) {
-        const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
-        return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
-      }
-      // Fallback for browsers without SubtleCrypto (non-HTTPS). Weaker; host on HTTPS.
-      let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
-      for (let i = 0; i < text.length; i++) {
-        const ch = text.charCodeAt(i);
-        h1 = Math.imul(h1 ^ ch, 2654435761); h2 = Math.imul(h2 ^ ch, 1597334677);
-      }
-      h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
-      h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
-      return 'fb' + (h2 >>> 0).toString(16) + (h1 >>> 0).toString(16);
-    }
-    const hashPassword = (email, pw) => sha256(email.trim().toLowerCase() + ':' + pw + ':kfx');
-
     function uid(prefix) {
       const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-      let s = '';
-      const rnd = (window.crypto && crypto.getRandomValues) ? crypto.getRandomValues(new Uint8Array(6)) : Array.from({ length: 6 }, () => Math.floor(Math.random() * 256));
-      for (const b of rnd) s += chars[b % chars.length];
+      const rnd = crypto.getRandomValues(new Uint8Array(7));
+      let s = ''; for (const b of rnd) s += chars[b % chars.length];
       return prefix + s;
     }
-
     function fmtDate(ts) {
       if (!ts) return '—';
       return new Date(ts).toLocaleString('en-NG', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
     }
-
     function copyText(text, label) {
       const done = () => showToast(`${label} copied`);
-      if (navigator.clipboard && window.isSecureContext) {
-        navigator.clipboard.writeText(text).then(done).catch(() => legacyCopy(text, done));
-      } else legacyCopy(text, done);
+      if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(text).then(done).catch(() => legacyCopy(text, done));
+      else legacyCopy(text, done);
     }
     function legacyCopy(text, done) {
       const ta = document.createElement('textarea');
@@ -1898,11 +1862,41 @@
       try { document.execCommand('copy'); done(); } catch (e) { showToast('Copy failed. Please copy manually.', 'error'); }
       ta.remove();
     }
-
     function showModal(id) { const m = document.getElementById(id); m.classList.remove('hidden'); m.classList.add('flex'); }
     function hideModal(id) { const m = document.getElementById(id); m.classList.add('hidden'); m.classList.remove('flex'); }
 
-    // Effective status: an unpaid order past its 10-minute window shows as expired.
+    async function busy(btn, label, fn) {
+      if (!btn) return fn();
+      const old = btn.innerHTML; btn.disabled = true; btn.innerHTML = label;
+      try { return await fn(); } finally { btn.disabled = false; btn.innerHTML = old; }
+    }
+
+    function friendlyError(err) {
+      const m = (err && (err.message || err.error_description || String(err))) || 'Something went wrong';
+      if (/invalid login credentials/i.test(m)) return 'Incorrect email or password.';
+      if (/email not confirmed/i.test(m)) return 'Please confirm your email first. Check your inbox (and spam) for the link we sent.';
+      if (/already registered|already been registered/i.test(m)) return 'An account with this email already exists. Please sign in.';
+      if (/rate limit|too many/i.test(m)) return 'Too many attempts. Please wait a minute and try again.';
+      if (/failed to fetch|network/i.test(m)) return 'Network problem. Please check your connection and try again.';
+      return m;
+    }
+
+    // Database row -> page format
+    function mapOrder(r) {
+      return {
+        id: r.id, userId: r.user_id,
+        customer: { name: r.customer_name, email: r.customer_email, phone: r.customer_phone },
+        hub: r.hub, address: r.address, items: r.items || [], total: Number(r.total),
+        status: r.status,
+        createdAt: Date.parse(r.created_at), expiresAt: Date.parse(r.expires_at),
+        receiptPath: r.receipt_path, receiptName: r.receipt_name, receiptType: r.receipt_type,
+        receiptAt: r.receipt_at ? Date.parse(r.receipt_at) : null,
+        senderName: r.sender_name, paidWithinWindow: r.paid_within_window,
+        adminNote: r.admin_note,
+        history: (r.history || []).map(h => ({ ...h, at: Date.parse(h.at) }))
+      };
+    }
+
     function orderStatus(o) {
       if (o.status === 'awaiting_payment' && Date.now() > o.expiresAt) return 'expired';
       return o.status;
@@ -1915,15 +1909,29 @@
       rejected: { label: 'Payment not received', cls: 'bg-red-50 text-red-700 border-red-200' }
     };
     function statusPill(o) {
-      const s = orderStatus(o); const m = STATUS_META[s] || STATUS_META.awaiting_payment;
+      const m = STATUS_META[orderStatus(o)] || STATUS_META.awaiting_payment;
       return `<span class="inline-flex items-center px-2 py-0.5 rounded-md border text-[11px] font-bold whitespace-nowrap ${m.cls}">${m.label}</span>`;
     }
 
     // ---------- customer session ----------
-    function currentUser() {
-      const s = DB.session();
-      if (!s) return null;
-      return DB.users().find(u => u.id === s.userId) || null;
+    let sessionUser = null; // { id, email, name, phone }
+
+    function setSessionUser(user) {
+      sessionUser = user ? {
+        id: user.id,
+        email: user.email,
+        name: (user.user_metadata && user.user_metadata.name) || user.email.split('@')[0],
+        phone: (user.user_metadata && user.user_metadata.phone) || ''
+      } : null;
+      renderAccountSlot();
+    }
+    function currentUser() { return sessionUser; }
+
+    async function initAuth() {
+      if (!sb) return;
+      const { data } = await sb.auth.getSession();
+      setSessionUser(data.session ? data.session.user : null);
+      sb.auth.onAuthStateChange((_event, session) => setSessionUser(session ? session.user : null));
     }
 
     function renderAccountSlot() {
@@ -1956,10 +1964,7 @@
           </div>
         </div>`;
     }
-    function toggleAccountMenu(e) {
-      e.stopPropagation();
-      document.getElementById('account-menu')?.classList.toggle('hidden');
-    }
+    function toggleAccountMenu(e) { e.stopPropagation(); document.getElementById('account-menu')?.classList.toggle('hidden'); }
     document.addEventListener('click', () => document.getElementById('account-menu')?.classList.add('hidden'));
 
     let pendingCheckout = false;
@@ -1982,12 +1987,16 @@
       const on = 'bg-white text-brand-black shadow-sm', off = 'text-slate-500 hover:text-brand-black';
       document.getElementById('auth-tab-login').className = `py-2 rounded-lg cursor-pointer transition ${isLogin ? on : off}`;
       document.getElementById('auth-tab-signup').className = `py-2 rounded-lg cursor-pointer transition ${!isLogin ? on : off}`;
-      authError('');
+      authMsg('');
     }
-    function authError(msg) {
+    function authMsg(msg, kind = 'error') {
       const el = document.getElementById('auth-error');
-      el.textContent = msg; el.classList.toggle('hidden', !msg);
+      el.textContent = msg;
+      el.className = msg
+        ? `mb-4 px-3.5 py-2.5 rounded-xl border text-xs font-semibold ${kind === 'error' ? 'bg-red-50 border-red-200 text-red-700' : 'bg-emerald-50 border-emerald-200 text-emerald-800'}`
+        : 'hidden';
     }
+    const authError = (m) => authMsg(m, 'error');
     function togglePw(id, btn) {
       const inp = document.getElementById(id);
       const show = inp.type === 'password';
@@ -1997,6 +2006,7 @@
 
     async function handleSignup(e) {
       e.preventDefault();
+      if (!requireSb()) return;
       const name = document.getElementById('su-name').value.trim();
       const email = document.getElementById('su-email').value.trim().toLowerCase();
       const phone = document.getElementById('su-phone').value.trim();
@@ -2006,107 +2016,125 @@
       if (phone.replace(/\D/g, '').length < 10) return authError('Please enter a valid phone number.');
       if (pw.length < 8) return authError('Password must be at least 8 characters.');
       if (pw !== pw2) return authError('Passwords do not match.');
-      const users = DB.users();
-      if (users.some(u => u.email === email)) return authError('An account with this email already exists. Please sign in.');
-      const user = { id: uid('U-'), name, email, phone, passHash: await hashPassword(email, pw), createdAt: Date.now() };
-      users.push(user);
-      if (!DB.saveUsers(users)) return authError('Could not save your account. Please check your browser storage settings.');
-      DB.setSession({ userId: user.id, at: Date.now() });
-      document.getElementById('signup-form').reset();
-      afterAuth(`Welcome, ${name.split(' ')[0]}! Your account is ready.`);
+
+      const btn = e.submitter || e.target.querySelector('button[type=submit]');
+      await busy(btn, 'Creating account…', async () => {
+        const { data, error } = await sb.auth.signUp({
+          email, password: pw,
+          options: { data: { name, phone }, emailRedirectTo: location.origin + location.pathname }
+        });
+        if (error) return authError(friendlyError(error));
+        // Supabase returns a user with no identities when the email is already registered
+        if (data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+          return authError('An account with this email already exists. Please sign in.');
+        }
+        document.getElementById('signup-form').reset();
+        if (data.session) {
+          setSessionUser(data.session.user);
+          afterAuth(`Welcome, ${name.split(' ')[0]}! Your account is ready.`);
+        } else {
+          setAuthTab('login');
+          document.getElementById('li-email').value = email;
+          authMsg(`Almost done! We sent a confirmation link to ${email}. Click it, then sign in here to continue.`, 'ok');
+        }
+      });
     }
 
     async function handleLogin(e) {
       e.preventDefault();
+      if (!requireSb()) return;
       const email = document.getElementById('li-email').value.trim().toLowerCase();
       const pw = document.getElementById('li-pass').value;
-      const user = DB.users().find(u => u.email === email);
-      if (!user || user.passHash !== await hashPassword(email, pw)) return authError('Incorrect email or password.');
-      DB.setSession({ userId: user.id, at: Date.now() });
-      document.getElementById('login-form').reset();
-      afterAuth(`Signed in as ${user.name}`);
+      const btn = e.submitter || e.target.querySelector('button[type=submit]');
+      await busy(btn, 'Signing in…', async () => {
+        const { data, error } = await sb.auth.signInWithPassword({ email, password: pw });
+        if (error) return authError(friendlyError(error));
+        setSessionUser(data.user);
+        document.getElementById('login-form').reset();
+        afterAuth(`Signed in as ${sessionUser.name}`);
+      });
     }
 
     function afterAuth(msg) {
       const resume = pendingCheckout;
       hideModal('auth-modal');
       pendingCheckout = false;
-      renderAccountSlot();
       showToast(msg);
       if (resume) openCheckout();
     }
 
-    function logout() {
-      DB.setSession(null);
-      renderAccountSlot();
+    async function logout() {
+      if (sb) await sb.auth.signOut();
+      setSessionUser(null);
       showToast('You have signed out');
     }
 
     // ---------- orders (customer) ----------
-    function openOrders() {
+    async function openOrders() {
       const u = currentUser();
       if (!u) return openAuth('login');
-      const list = DB.orders().filter(o => o.userId === u.id).sort((a, b) => b.createdAt - a.createdAt);
-      document.getElementById('orders-sub').textContent = `${list.length} order${list.length === 1 ? '' : 's'} · ${u.email}`;
       const box = document.getElementById('orders-list');
+      document.getElementById('orders-sub').textContent = u.email;
+      box.innerHTML = `<div class="text-center py-12 text-sm text-slate-500">Loading your orders…</div>`;
+      showModal('orders-modal');
+      const { data, error } = await sb.from('orders').select('*').eq('user_id', u.id).order('created_at', { ascending: false });
+      if (error) { box.innerHTML = `<div class="text-center py-12 text-sm text-red-600">${esc(friendlyError(error))}</div>`; return; }
+      const list = data.map(mapOrder);
+      document.getElementById('orders-sub').textContent = `${list.length} order${list.length === 1 ? '' : 's'} · ${u.email}`;
       if (!list.length) {
         box.innerHTML = `<div class="text-center py-12"><div class="font-display font-bold text-slate-800">No orders yet</div><p class="text-xs text-slate-500 mt-1">Orders you place will appear here with their payment status.</p></div>`;
-      } else {
-        box.innerHTML = list.map(o => {
-          const s = orderStatus(o);
-          const action = s === 'awaiting_payment'
-            ? `<button onclick="closeOrders(); openPayment('${o.id}')" class="px-3 py-1.5 rounded-lg bg-brand-red hover:bg-brand-redDark text-white text-xs font-bold cursor-pointer">Resume payment</button>`
-            : s === 'expired'
-              ? `<button onclick="closeOrders(); openPayment('${o.id}')" class="px-3 py-1.5 rounded-lg bg-brand-black hover:bg-brand-charcoal text-white text-xs font-bold cursor-pointer">Pay or upload receipt</button>`
-              : '';
-          return `
-            <div class="p-4 rounded-xl border border-slate-200 bg-white">
-              <div class="flex flex-wrap items-start justify-between gap-2">
-                <div>
-                  <div class="font-mono text-sm font-bold text-brand-black">${esc(o.id)}</div>
-                  <div class="text-xs text-slate-500">${fmtDate(o.createdAt)} · ${o.items.reduce((n, i) => n + i.qty, 0)} item(s)</div>
-                </div>
-                <div class="text-right">
-                  <div class="font-display font-extrabold text-brand-red">${formatNaira(o.total)}</div>
-                  <div class="mt-1">${statusPill(o)}</div>
-                </div>
-              </div>
-              <div class="mt-2.5 text-xs text-slate-600 leading-relaxed">${o.items.map(i => `${i.qty}× ${esc(i.name)}`).join(' · ')}</div>
-              ${o.adminNote ? `<div class="mt-2 text-xs px-3 py-2 rounded-lg bg-slate-50 border border-slate-200 text-slate-700"><b>Note from Kerifax:</b> ${esc(o.adminNote)}</div>` : ''}
-              ${action ? `<div class="mt-3 flex justify-end">${action}</div>` : ''}
-            </div>`;
-        }).join('');
+        return;
       }
-      showModal('orders-modal');
+      box.innerHTML = list.map(o => {
+        const s = orderStatus(o);
+        const action = s === 'awaiting_payment'
+          ? `<button onclick="closeOrders(); openPayment('${o.id}')" class="px-3 py-1.5 rounded-lg bg-brand-red hover:bg-brand-redDark text-white text-xs font-bold cursor-pointer">Resume payment</button>`
+          : s === 'expired'
+            ? `<button onclick="closeOrders(); openPayment('${o.id}')" class="px-3 py-1.5 rounded-lg bg-brand-black hover:bg-brand-charcoal text-white text-xs font-bold cursor-pointer">Pay or upload receipt</button>`
+            : '';
+        return `
+          <div class="p-4 rounded-xl border border-slate-200 bg-white">
+            <div class="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <div class="font-mono text-sm font-bold text-brand-black">${esc(o.id)}</div>
+                <div class="text-xs text-slate-500">${fmtDate(o.createdAt)} · ${o.items.reduce((n, i) => n + i.qty, 0)} item(s)</div>
+              </div>
+              <div class="text-right">
+                <div class="font-display font-extrabold text-brand-red">${formatNaira(o.total)}</div>
+                <div class="mt-1">${statusPill(o)}</div>
+              </div>
+            </div>
+            <div class="mt-2.5 text-xs text-slate-600 leading-relaxed">${o.items.map(i => `${i.qty}× ${esc(i.name)}`).join(' · ')}</div>
+            ${o.adminNote ? `<div class="mt-2 text-xs px-3 py-2 rounded-lg bg-slate-50 border border-slate-200 text-slate-700"><b>Note from Kerifax:</b> ${esc(o.adminNote)}</div>` : ''}
+            ${action ? `<div class="mt-3 flex justify-end">${action}</div>` : ''}
+          </div>`;
+      }).join('');
     }
     function closeOrders() { hideModal('orders-modal'); }
 
-    function createOrderFromCart({ name, phone, hub, address }) {
+    async function createOrderFromCart({ name, phone, hub, address }) {
       const u = currentUser();
       const items = state.cart.map(i => ({ id: i.id, name: i.name, price: i.price, qty: i.qty }));
       const total = items.reduce((s, i) => s + i.price * i.qty, 0);
-      const now = Date.now();
-      const order = {
+      const { data, error } = await sb.from('orders').insert({
         id: uid('KFX-'),
-        userId: u.id,
-        customer: { name, email: u.email, phone },
-        hub, address, items, total,
-        status: 'awaiting_payment',
-        createdAt: now,
-        expiresAt: now + PAYMENT_WINDOW_MS,
-        history: [{ at: now, status: 'awaiting_payment', by: 'customer', note: 'Order placed' }]
-      };
-      const list = DB.orders(); list.push(order);
-      return DB.saveOrders(list) ? order : null;
+        customer_name: name, customer_email: u.email, customer_phone: phone,
+        hub, address, items, total
+      }).select().single();
+      if (error) { console.error(error); showToast(friendlyError(error), 'error'); return null; }
+      return mapOrder(data);
     }
 
     // ---------- payment screen ----------
     let paymentTimer = null;
-    let activeOrderId = null;
-    let receiptDraft = null; // { dataUrl, name, type, size }
+    let activeOrder = null;
+    let receiptDraft = null; // { blob, name, type, size, previewUrl }
 
-    function openPayment(orderId) {
-      activeOrderId = orderId;
+    async function openPayment(orderId) {
+      if (!requireSb()) return;
+      const { data, error } = await sb.from('orders').select('*').eq('id', orderId).single();
+      if (error || !data) return showToast('Could not load this order. Please try again.', 'error');
+      activeOrder = mapOrder(data);
       receiptDraft = null;
       renderPaymentPay();
       showModal('payment-modal');
@@ -2114,10 +2142,9 @@
 
     function closePayment() {
       clearInterval(paymentTimer);
-      const o = activeOrderId && DB.getOrder(activeOrderId);
       hideModal('payment-modal');
-      if (o && orderStatus(o) === 'awaiting_payment') showToast('Payment not finished. Resume it any time from My orders.');
-      activeOrderId = null;
+      if (activeOrder && orderStatus(activeOrder) === 'awaiting_payment') showToast('Payment not finished. Resume it any time from My orders.');
+      activeOrder = null;
     }
 
     function copyRow(label, value, copyVal, big) {
@@ -2136,12 +2163,10 @@
 
     function renderPaymentPay() {
       clearInterval(paymentTimer);
-      const o = DB.getOrder(activeOrderId);
+      const o = activeOrder;
       if (!o) return;
       document.getElementById('pay-header-title').textContent = 'Complete your payment';
-      const body = document.getElementById('payment-body');
-      body.innerHTML = `
-        <!-- Timer -->
+      document.getElementById('payment-body').innerHTML = `
         <div id="pay-timer-box" class="px-5 sm:px-6 py-4 bg-amber-50 border-b border-amber-200">
           <div class="flex items-center justify-between gap-3">
             <div>
@@ -2151,14 +2176,13 @@
             <div id="pay-timer" class="font-mono font-extrabold text-3xl text-amber-700 tabular-nums">10:00</div>
           </div>
           <div class="mt-3 h-1.5 rounded-full bg-amber-200/70 overflow-hidden"><div id="pay-timer-bar" class="h-full bg-amber-500 rounded-full transition-all duration-1000" style="width:100%"></div></div>
-          <div id="pay-expired-actions" class="hidden mt-3 flex flex-wrap gap-2">
-            <button onclick="restartPaymentWindow()" class="px-3.5 py-2 rounded-lg bg-brand-black hover:bg-brand-charcoal text-white text-xs font-bold cursor-pointer">Restart 10-minute window</button>
+          <div id="pay-expired-actions" class="hidden mt-3 flex-wrap gap-2">
+            <button onclick="restartPaymentWindow(this)" class="px-3.5 py-2 rounded-lg bg-brand-black hover:bg-brand-charcoal text-white text-xs font-bold cursor-pointer">Restart 10-minute window</button>
             <span class="text-[11px] text-slate-600 self-center">Already transferred? Upload your receipt below.</span>
           </div>
         </div>
 
         <div class="p-5 sm:p-6 space-y-5">
-          <!-- Amount -->
           <div class="rounded-2xl bg-brand-black text-white p-5">
             <div class="text-[11px] font-bold uppercase tracking-wider text-slate-400">Amount to transfer</div>
             <div class="flex items-center justify-between gap-3 mt-1">
@@ -2168,7 +2192,6 @@
             <div class="text-[11px] text-slate-400 mt-1">Send the exact amount so we can match your payment quickly.</div>
           </div>
 
-          <!-- Bank details -->
           <div class="rounded-2xl border-2 border-slate-200 p-5">
             <div class="flex items-center justify-between gap-2 pb-3 border-b border-slate-100">
               <div class="flex items-center gap-2.5">
@@ -2190,14 +2213,12 @@
             ${copyRow('Narration / remark', o.id, o.id)}
           </div>
 
-          <!-- Steps -->
           <ol class="space-y-2.5 text-sm text-slate-700">
             <li class="flex gap-3"><span class="w-6 h-6 shrink-0 rounded-full bg-brand-red text-white text-xs font-bold flex items-center justify-center">1</span><span>Open your bank app and transfer <b>${formatNaira(o.total)}</b> to the account above.</span></li>
             <li class="flex gap-3"><span class="w-6 h-6 shrink-0 rounded-full bg-brand-red text-white text-xs font-bold flex items-center justify-center">2</span><span>Check that the account name shows <b>KERIFAX NIG LTD</b> before you confirm. Put <b class="font-mono">${esc(o.id)}</b> in the narration.</span></li>
             <li class="flex gap-3"><span class="w-6 h-6 shrink-0 rounded-full bg-brand-red text-white text-xs font-bold flex items-center justify-center">3</span><span>Upload your transfer receipt below so we can verify and dispatch your order.</span></li>
           </ol>
 
-          <!-- Uploader -->
           <div>
             <div class="text-sm font-extrabold text-brand-black mb-2">Upload payment receipt</div>
             <label id="rc-drop" for="rc-file" class="block rounded-2xl border-2 border-dashed border-slate-300 hover:border-brand-red bg-slate-50 p-5 text-center cursor-pointer transition">
@@ -2212,12 +2233,11 @@
               <label for="rc-sender" class="block text-xs font-bold text-slate-700 mb-1">Name on the sending account *</label>
               <input id="rc-sender" type="text" oninput="updateReceiptSubmit()" value="${esc(o.customer.name)}" placeholder="As it appears on your bank account" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 focus:border-brand-red focus:ring-2 focus:ring-brand-red/15 outline-none text-sm" />
             </div>
-            <button id="rc-submit" onclick="submitReceipt()" disabled class="mt-4 w-full py-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white font-bold text-sm transition cursor-pointer">
+            <button id="rc-submit" onclick="submitReceipt(this)" disabled class="mt-4 w-full py-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white font-bold text-sm transition cursor-pointer">
               I have paid · Submit receipt
             </button>
           </div>
 
-          <!-- Trust note -->
           <div class="rounded-xl bg-slate-50 border border-slate-200 p-4 flex gap-3">
             <svg class="w-5 h-5 shrink-0 text-brand-red mt-0.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v4m0 4h.01M10.3 3.9L1.8 18a2 2 0 001.7 3h17a2 2 0 001.7-3L13.7 3.9a2 2 0 00-3.4 0z"/></svg>
             <div class="text-xs text-slate-600 leading-relaxed">
@@ -2226,7 +2246,6 @@
           </div>
         </div>`;
 
-      // Drag & drop
       const drop = document.getElementById('rc-drop');
       ['dragenter', 'dragover'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add('border-brand-red', 'bg-red-50/40'); }));
       ['dragleave', 'drop'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove('border-brand-red', 'bg-red-50/40'); }));
@@ -2237,24 +2256,24 @@
     }
 
     function tickTimer() {
-      const o = DB.getOrder(activeOrderId);
-      if (!o) return clearInterval(paymentTimer);
+      const o = activeOrder;
+      const t = document.getElementById('pay-timer');
+      if (!o || !t) return clearInterval(paymentTimer);
       const left = Math.max(0, o.expiresAt - Date.now());
       const m = Math.floor(left / 60000), s = Math.floor((left % 60000) / 1000);
-      const t = document.getElementById('pay-timer');
-      if (!t) return clearInterval(paymentTimer);
       t.textContent = `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-      document.getElementById('pay-timer-bar').style.width = (left / PAYMENT_WINDOW_MS * 100) + '%';
-      const box = document.getElementById('pay-timer-box');
       const bar = document.getElementById('pay-timer-bar');
+      bar.style.width = Math.min(100, left / PAYMENT_WINDOW_MS * 100) + '%';
+      const box = document.getElementById('pay-timer-box');
       if (left === 0) {
         clearInterval(paymentTimer);
         box.className = 'px-5 sm:px-6 py-4 bg-red-50 border-b border-red-200';
         t.className = 'font-mono font-extrabold text-3xl text-red-600 tabular-nums';
-        document.getElementById('pay-timer-label').textContent = 'Payment window has expired';
-        document.getElementById('pay-timer-label').className = 'text-xs font-bold text-red-700';
-        document.getElementById('pay-expired-actions').classList.remove('hidden');
-        document.getElementById('pay-expired-actions').classList.add('flex');
+        const lbl = document.getElementById('pay-timer-label');
+        lbl.textContent = 'Payment window has expired';
+        lbl.className = 'text-xs font-bold text-red-700';
+        const acts = document.getElementById('pay-expired-actions');
+        acts.classList.remove('hidden'); acts.classList.add('flex');
       } else if (left < 2 * 60000) {
         box.className = 'px-5 sm:px-6 py-4 bg-red-50 border-b border-red-200';
         t.className = 'font-mono font-extrabold text-3xl text-red-600 tabular-nums';
@@ -2262,42 +2281,34 @@
       }
     }
 
-    function restartPaymentWindow() {
-      const now = Date.now();
-      const o = DB.getOrder(activeOrderId);
-      if (!o) return;
-      DB.updateOrder(o.id, {
-        status: 'awaiting_payment',
-        expiresAt: now + PAYMENT_WINDOW_MS,
-        history: [...(o.history || []), { at: now, status: 'awaiting_payment', by: 'customer', note: 'Payment window restarted' }]
+    async function restartPaymentWindow(btn) {
+      if (!activeOrder) return;
+      await busy(btn, 'Restarting…', async () => {
+        const { data, error } = await sb.rpc('restart_payment_window', { p_order_id: activeOrder.id });
+        if (error) return showToast(friendlyError(error), 'error');
+        activeOrder = mapOrder(data);
+        renderPaymentPay();
+        showToast('You have another 10 minutes to complete your transfer');
       });
-      renderPaymentPay();
-      showToast('You have another 10 minutes to complete your transfer');
     }
 
-    function compressImage(file, maxDim = 1400, quality = 0.75) {
+    function compressImage(file, maxDim = 1600, quality = 0.8) {
       return new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onerror = reject;
-        reader.onload = () => {
-          const img = new Image();
-          img.onerror = reject;
-          img.onload = () => {
-            const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
-            const c = document.createElement('canvas');
-            c.width = Math.round(img.width * scale); c.height = Math.round(img.height * scale);
-            const ctx = c.getContext('2d');
-            ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
-            ctx.drawImage(img, 0, 0, c.width, c.height);
-            resolve(c.toDataURL('image/jpeg', quality));
-          };
-          img.src = reader.result;
+        const url = URL.createObjectURL(file);
+        const img = new Image();
+        img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('Unreadable image')); };
+        img.onload = () => {
+          const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+          const c = document.createElement('canvas');
+          c.width = Math.round(img.width * scale); c.height = Math.round(img.height * scale);
+          const ctx = c.getContext('2d');
+          ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+          ctx.drawImage(img, 0, 0, c.width, c.height);
+          URL.revokeObjectURL(url);
+          c.toBlob(b => b ? resolve(b) : reject(new Error('Compression failed')), 'image/jpeg', quality);
         };
-        reader.readAsDataURL(file);
+        img.src = url;
       });
-    }
-    function readAsDataURL(file) {
-      return new Promise((resolve, reject) => { const r = new FileReader(); r.onload = () => resolve(r.result); r.onerror = reject; r.readAsDataURL(file); });
     }
 
     async function handleReceiptFile(file) {
@@ -2306,17 +2317,17 @@
       const isPdf = file.type === 'application/pdf';
       if (!isImg && !isPdf) return showToast('Please upload an image (JPG/PNG) or a PDF', 'error');
       if (file.size > 5 * 1024 * 1024) return showToast('File is larger than 5MB. Please upload a smaller file.', 'error');
-      if (isPdf && file.size > 1.5 * 1024 * 1024) return showToast('PDF is too large. Please upload a screenshot instead.', 'error');
       try {
-        const dataUrl = isImg ? await compressImage(file) : await readAsDataURL(file);
-        receiptDraft = { dataUrl, name: file.name, type: isImg ? 'image/jpeg' : 'application/pdf', size: file.size };
+        const blob = isImg ? await compressImage(file) : file;
+        if (receiptDraft && receiptDraft.previewUrl) URL.revokeObjectURL(receiptDraft.previewUrl);
+        receiptDraft = { blob, name: file.name, type: isImg ? 'image/jpeg' : 'application/pdf', size: file.size, previewUrl: isImg ? URL.createObjectURL(blob) : null };
       } catch (e) {
         return showToast('Could not read that file. Please try another.', 'error');
       }
       document.getElementById('rc-preview').innerHTML = `
         <div class="flex items-center gap-3 text-left">
           ${isImg
-            ? `<img src="${receiptDraft.dataUrl}" alt="Receipt preview" class="w-16 h-16 rounded-lg object-cover border border-slate-200 bg-white" />`
+            ? `<img src="${receiptDraft.previewUrl}" alt="Receipt preview" class="w-16 h-16 rounded-lg object-cover border border-slate-200 bg-white" />`
             : `<div class="w-16 h-16 rounded-lg bg-red-50 border border-red-200 flex items-center justify-center text-xs font-extrabold text-brand-red">PDF</div>`}
           <div class="min-w-0 flex-1">
             <div class="text-sm font-bold text-brand-black truncate">${esc(file.name)}</div>
@@ -2332,32 +2343,30 @@
       if (btn) btn.disabled = !(receiptDraft && document.getElementById('rc-sender').value.trim().length >= 2);
     }
 
-    function submitReceipt() {
-      const o = DB.getOrder(activeOrderId);
-      if (!o || !receiptDraft) return;
+    async function submitReceipt(btn) {
+      const o = activeOrder;
+      const u = currentUser();
+      if (!o || !receiptDraft || !u) return;
       const sender = document.getElementById('rc-sender').value.trim();
-      const now = Date.now();
-      if (!DB.saveReceipt(o.id, { ...receiptDraft, uploadedAt: now })) {
-        return showToast('Could not store the receipt (browser storage is full). Try a smaller screenshot.', 'error');
-      }
-      DB.updateOrder(o.id, {
-        status: 'receipt_submitted',
-        receiptAt: now,
-        receiptName: receiptDraft.name,
-        receiptType: receiptDraft.type,
-        senderName: sender,
-        paidWithinWindow: now <= o.expiresAt,
-        history: [...(o.history || []), { at: now, status: 'receipt_submitted', by: 'customer', note: `Receipt uploaded (sender: ${sender})` }]
+      await busy(btn, 'Uploading receipt…', async () => {
+        const ext = receiptDraft.type === 'application/pdf' ? 'pdf' : 'jpg';
+        const path = `${u.id}/${o.id}-${Date.now()}.${ext}`;
+        const up = await sb.storage.from('receipts').upload(path, receiptDraft.blob, { contentType: receiptDraft.type, upsert: false });
+        if (up.error) return showToast('Upload failed: ' + friendlyError(up.error), 'error');
+        const { data, error } = await sb.rpc('submit_receipt', {
+          p_order_id: o.id, p_path: path, p_name: receiptDraft.name, p_type: receiptDraft.type, p_sender: sender
+        });
+        if (error) return showToast(friendlyError(error), 'error');
+        activeOrder = mapOrder(data);
+        clearInterval(paymentTimer);
+        receiptDraft = null;
+        state.cart = []; saveCart(); renderCart();
+        renderPaymentSuccess();
       });
-      clearInterval(paymentTimer);
-      receiptDraft = null;
-      // Clear the cart once payment is submitted
-      state.cart = []; saveCart(); renderCart();
-      renderPaymentSuccess(o.id);
     }
 
-    function renderPaymentSuccess(orderId) {
-      const o = DB.getOrder(orderId);
+    function renderPaymentSuccess() {
+      const o = activeOrder;
       document.getElementById('pay-header-title').textContent = 'Receipt received';
       const wa = [
         `Hello Kerifax Energy, I have paid for order *${o.id}*.`,
@@ -2381,7 +2390,7 @@
           </div>
           <div class="flex flex-col sm:flex-row gap-3">
             <a href="https://wa.me/${WHATSAPP_NUMBER}?text=${encodeURIComponent(wa)}" target="_blank" rel="noopener" class="flex-1 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm transition">Notify us on WhatsApp</a>
-            <button onclick="hideModal('payment-modal'); activeOrderId = null; openOrders();" class="flex-1 py-3 rounded-xl bg-brand-black hover:bg-brand-charcoal text-white font-bold text-sm transition cursor-pointer">View my orders</button>
+            <button onclick="hideModal('payment-modal'); activeOrder = null; openOrders();" class="flex-1 py-3 rounded-xl bg-brand-black hover:bg-brand-charcoal text-white font-bold text-sm transition cursor-pointer">View my orders</button>
           </div>
         </div>`;
     }
@@ -2390,8 +2399,13 @@
        ADMIN CONSOLE
        ===================================================================== */
     const adminUI = { tab: 'transactions', search: '', status: 'all', customer: null };
+    const adminData = { orders: [], users: [], ok: false };
 
-    function isAdmin() { try { return sessionStorage.getItem('kfx_admin') === '1'; } catch (e) { return false; } }
+    async function checkIsAdmin() {
+      if (!sb || !currentUser()) return false;
+      const { data, error } = await sb.rpc('is_admin');
+      return !error && data === true;
+    }
 
     function openAdmin() {
       document.getElementById('admin-overlay').classList.remove('hidden');
@@ -2406,53 +2420,74 @@
 
     async function adminLogin(e) {
       e.preventDefault();
+      if (!requireSb()) return;
       const email = document.getElementById('ad-email').value.trim().toLowerCase();
       const pw = document.getElementById('ad-pass').value;
-      const ok = email === ADMIN_EMAIL && (await hashPassword(email, pw)) === DB.adminHash();
-      if (!ok) {
-        const err = document.getElementById('ad-err');
-        err.textContent = 'Invalid admin credentials.'; err.classList.remove('hidden');
-        return;
-      }
-      try { sessionStorage.setItem('kfx_admin', '1'); } catch (e2) {}
-      renderAdmin();
+      const err = document.getElementById('ad-err');
+      const btn = e.submitter || e.target.querySelector('button[type=submit]');
+      await busy(btn, 'Signing in…', async () => {
+        const { data, error } = await sb.auth.signInWithPassword({ email, password: pw });
+        if (error) { err.textContent = friendlyError(error); err.classList.remove('hidden'); return; }
+        setSessionUser(data.user);
+        if (!(await checkIsAdmin())) {
+          await sb.auth.signOut(); setSessionUser(null);
+          err.textContent = 'This account does not have admin access.'; err.classList.remove('hidden');
+          return;
+        }
+        renderAdmin();
+      });
     }
-    function adminLogout() { try { sessionStorage.removeItem('kfx_admin'); } catch (e) {} renderAdmin(); }
+    async function adminLogout() { if (sb) await sb.auth.signOut(); setSessionUser(null); renderAdmin(); }
 
-    function renderAdmin() {
+    function adminLoginForm(note) {
+      return `
+        <div class="min-h-screen flex items-center justify-center p-4">
+          <form onsubmit="adminLogin(event)" class="bg-white rounded-2xl border border-slate-200 shadow-modal w-full max-w-sm p-6 space-y-4">
+            <div class="flex items-center justify-between">
+              <div>
+                <div class="text-[11px] font-bold uppercase tracking-wider text-brand-red">Staff only</div>
+                <h3 class="font-display text-xl font-extrabold text-brand-black">Kerifax admin</h3>
+              </div>
+              <button type="button" onclick="closeAdmin()" class="text-xs font-bold text-slate-500 hover:text-brand-black cursor-pointer">Back to store</button>
+            </div>
+            <div id="ad-err" class="${note ? '' : 'hidden'} px-3 py-2 rounded-lg bg-red-50 border border-red-200 text-xs font-semibold text-red-700">${esc(note || '')}</div>
+            <div>
+              <label for="ad-email" class="block text-xs font-bold text-slate-700 mb-1">Admin email</label>
+              <input id="ad-email" type="email" required autocomplete="username" value="${esc(ADMIN_EMAIL)}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 focus:border-brand-red outline-none text-sm" />
+            </div>
+            <div>
+              <label for="ad-pass" class="block text-xs font-bold text-slate-700 mb-1">Password</label>
+              <input id="ad-pass" type="password" required autocomplete="current-password" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 focus:border-brand-red outline-none text-sm" />
+            </div>
+            <button type="submit" class="w-full py-3 rounded-xl bg-brand-black hover:bg-brand-charcoal text-white font-bold text-sm cursor-pointer">Sign in to dashboard</button>
+          </form>
+        </div>`;
+    }
+
+    async function loadAdminData() {
+      const [o, p] = await Promise.all([
+        sb.from('orders').select('*').order('created_at', { ascending: false }).limit(5000),
+        sb.from('profiles').select('*').order('created_at', { ascending: false }).limit(5000)
+      ]);
+      if (o.error || p.error) throw (o.error || p.error);
+      adminData.orders = o.data.map(mapOrder);
+      adminData.users = p.data.map(u => ({ id: u.id, name: u.name || u.email, email: u.email, phone: u.phone || '', createdAt: Date.parse(u.created_at) }));
+    }
+
+    async function renderAdmin(refresh = true) {
       const root = document.getElementById('admin-root');
-      if (!isAdmin()) {
-        root.innerHTML = `
-          <div class="min-h-screen flex items-center justify-center p-4">
-            <form onsubmit="adminLogin(event)" class="bg-white rounded-2xl border border-slate-200 shadow-modal w-full max-w-sm p-6 space-y-4">
-              <div class="flex items-center justify-between">
-                <div>
-                  <div class="text-[11px] font-bold uppercase tracking-wider text-brand-red">Staff only</div>
-                  <h3 class="font-display text-xl font-extrabold text-brand-black">Kerifax admin</h3>
-                </div>
-                <button type="button" onclick="closeAdmin()" class="text-xs font-bold text-slate-500 hover:text-brand-black cursor-pointer">Back to store</button>
-              </div>
-              <div id="ad-err" class="hidden px-3 py-2 rounded-lg bg-red-50 border border-red-200 text-xs font-semibold text-red-700"></div>
-              <div>
-                <label for="ad-email" class="block text-xs font-bold text-slate-700 mb-1">Admin email</label>
-                <input id="ad-email" type="email" required autocomplete="username" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 focus:border-brand-red outline-none text-sm" />
-              </div>
-              <div>
-                <label for="ad-pass" class="block text-xs font-bold text-slate-700 mb-1">Password</label>
-                <input id="ad-pass" type="password" required autocomplete="current-password" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 focus:border-brand-red outline-none text-sm" />
-              </div>
-              <button type="submit" class="w-full py-3 rounded-xl bg-brand-black hover:bg-brand-charcoal text-white font-bold text-sm cursor-pointer">Sign in to dashboard</button>
-            </form>
-          </div>`;
-        return;
+      if (!sb) { root.innerHTML = adminLoginForm('Cannot reach the database. Check your internet connection.'); return; }
+      if (!currentUser() || !(await checkIsAdmin())) { root.innerHTML = adminLoginForm(); return; }
+      if (refresh) {
+        if (!adminData.ok) root.innerHTML = `<div class="min-h-screen flex items-center justify-center text-sm text-slate-500">Loading dashboard…</div>`;
+        try { await loadAdminData(); adminData.ok = true; }
+        catch (e) { root.innerHTML = adminLoginForm('Could not load data: ' + friendlyError(e)); return; }
       }
-
-      const orders = DB.orders();
-      const users = DB.users();
+      const { orders, users } = adminData;
       const pending = orders.filter(o => orderStatus(o) === 'receipt_submitted');
       const confirmedTotal = orders.filter(o => o.status === 'confirmed').reduce((s, o) => s + o.total, 0);
       const tabBtn = (id, label, count) => `
-        <button onclick="adminUI.tab='${id}'; adminUI.customer=null; renderAdmin()" class="px-4 py-2 rounded-lg text-sm font-bold cursor-pointer ${adminUI.tab === id ? 'bg-brand-black text-white' : 'text-slate-600 hover:bg-white'}">${label}${count !== undefined ? ` <span class="opacity-60">${count}</span>` : ''}</button>`;
+        <button onclick="adminUI.tab='${id}'; adminUI.customer=null; renderAdmin(false)" class="px-4 py-2 rounded-lg text-sm font-bold cursor-pointer ${adminUI.tab === id ? 'bg-brand-black text-white' : 'text-slate-600 hover:bg-white'}">${label}${count !== undefined ? ` <span class="opacity-60">${count}</span>` : ''}</button>`;
       const tile = (label, value, accent) => `
         <div class="bg-white rounded-2xl border border-slate-200 p-4">
           <div class="text-xs font-semibold text-slate-500">${label}</div>
@@ -2470,6 +2505,7 @@
               </div>
             </div>
             <div class="flex flex-wrap items-center gap-2">
+              <button onclick="busy(this, 'Refreshing…', () => renderAdmin(true))" class="px-3 py-2 rounded-lg bg-white/10 hover:bg-white/15 text-xs font-bold cursor-pointer">Refresh</button>
               <button onclick="exportOrdersCSV()" class="px-3 py-2 rounded-lg bg-white/10 hover:bg-white/15 text-xs font-bold cursor-pointer">Export CSV</button>
               <button onclick="adminLogout()" class="px-3 py-2 rounded-lg bg-white/10 hover:bg-white/15 text-xs font-bold cursor-pointer">Sign out</button>
               <button onclick="closeAdmin()" class="px-3 py-2 rounded-lg bg-brand-red hover:bg-brand-redDark text-xs font-bold cursor-pointer">Back to store</button>
@@ -2491,27 +2527,28 @@
           <div id="admin-tab-body"></div>
         </main>`;
 
-      if (adminUI.tab === 'transactions') renderAdminTransactions(orders);
-      else if (adminUI.tab === 'customers') renderAdminCustomers(users, orders);
+      if (adminUI.tab === 'transactions') renderAdminTransactions();
+      else if (adminUI.tab === 'customers') renderAdminCustomers();
       else renderAdminSettings();
     }
 
-    function renderAdminTransactions(orders) {
+    function renderAdminTransactions() {
       const q = adminUI.search.toLowerCase();
-      let list = orders.slice().sort((a, b) => b.createdAt - a.createdAt);
+      let list = adminData.orders.slice();
       if (adminUI.customer) list = list.filter(o => o.userId === adminUI.customer);
       if (adminUI.status !== 'all') list = list.filter(o => orderStatus(o) === adminUI.status);
       if (q) list = list.filter(o => [o.id, o.customer.name, o.customer.email, o.customer.phone, o.senderName].join(' ').toLowerCase().includes(q));
-      const cust = adminUI.customer && DB.users().find(u => u.id === adminUI.customer);
-
-      document.getElementById('admin-tab-body').innerHTML = `
+      const cust = adminUI.customer && adminData.users.find(u => u.id === adminUI.customer);
+      const body = document.getElementById('admin-tab-body');
+      if (!body) return;
+      body.innerHTML = `
         <div class="bg-white rounded-2xl border border-slate-200 overflow-hidden">
           <div class="p-4 border-b border-slate-100 flex flex-wrap items-center gap-2.5">
-            <input value="${esc(adminUI.search)}" oninput="adminUI.search=this.value; renderAdminTransactions(DB.orders())" placeholder="Search reference, name, email, phone…" class="flex-1 min-w-[200px] px-3.5 py-2 rounded-xl border border-slate-200 focus:border-brand-red outline-none text-sm" />
-            <select onchange="adminUI.status=this.value; renderAdminTransactions(DB.orders())" class="px-3 py-2 rounded-xl border border-slate-200 bg-white text-sm font-medium">
+            <input id="admin-search" value="${esc(adminUI.search)}" oninput="adminUI.search=this.value; renderAdminTransactions(); const s=document.getElementById('admin-search'); s.focus(); s.setSelectionRange(s.value.length, s.value.length);" placeholder="Search reference, name, email, phone…" class="flex-1 min-w-[200px] px-3.5 py-2 rounded-xl border border-slate-200 focus:border-brand-red outline-none text-sm" />
+            <select onchange="adminUI.status=this.value; renderAdminTransactions()" class="px-3 py-2 rounded-xl border border-slate-200 bg-white text-sm font-medium">
               ${['all', 'receipt_submitted', 'awaiting_payment', 'confirmed', 'rejected', 'expired'].map(s => `<option value="${s}" ${adminUI.status === s ? 'selected' : ''}>${s === 'all' ? 'All statuses' : STATUS_META[s].label}</option>`).join('')}
             </select>
-            ${cust ? `<span class="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-100 text-xs font-bold text-slate-700">Customer: ${esc(cust.name)} <button onclick="adminUI.customer=null; renderAdminTransactions(DB.orders())" class="text-slate-400 hover:text-brand-red cursor-pointer">✕</button></span>` : ''}
+            ${cust ? `<span class="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-100 text-xs font-bold text-slate-700">Customer: ${esc(cust.name)} <button onclick="adminUI.customer=null; renderAdminTransactions()" class="text-slate-400 hover:text-brand-red cursor-pointer">✕</button></span>` : ''}
           </div>
           ${!list.length ? `<div class="p-10 text-center text-sm text-slate-500">No transactions match.</div>` : `
           <div class="overflow-x-auto">
@@ -2536,12 +2573,20 @@
         </div>`;
     }
 
-    function renderAdminCustomers(users, orders) {
-      const rows = users.slice().sort((a, b) => b.createdAt - a.createdAt).map(u => {
+    function viewCustomerHistory(userId) {
+      adminUI.tab = 'transactions'; adminUI.status = 'all'; adminUI.search = ''; adminUI.customer = userId;
+      renderAdmin(false);
+    }
+
+    function renderAdminCustomers() {
+      const { users, orders } = adminData;
+      const rows = users.map(u => {
         const mine = orders.filter(o => o.userId === u.id);
-        const paid = mine.filter(o => o.status === 'confirmed').reduce((s, o) => s + o.total, 0);
-        const last = mine.reduce((m, o) => Math.max(m, o.createdAt), 0);
-        return { u, count: mine.length, paid, last };
+        return {
+          u, count: mine.length,
+          paid: mine.filter(o => o.status === 'confirmed').reduce((s, o) => s + o.total, 0),
+          last: mine.reduce((m, o) => Math.max(m, o.createdAt), 0)
+        };
       });
       document.getElementById('admin-tab-body').innerHTML = `
         <div class="bg-white rounded-2xl border border-slate-200 overflow-hidden">
@@ -2560,7 +2605,7 @@
                     <td class="px-4 py-3 text-right font-bold">${r.count}</td>
                     <td class="px-4 py-3 text-right font-bold text-emerald-700 whitespace-nowrap">${formatNaira(r.paid)}</td>
                     <td class="px-4 py-3 text-slate-600 whitespace-nowrap">${r.last ? fmtDate(r.last) : '—'}</td>
-                    <td class="px-4 py-3 text-right"><button onclick="adminUI.tab='transactions'; adminUI.status='all'; renderAdmin(); adminUI.customer='${r.u.id}'; renderAdminTransactions(DB.orders())" class="px-3 py-1.5 rounded-lg border border-slate-200 hover:border-brand-red text-xs font-bold cursor-pointer whitespace-nowrap">View history</button></td>
+                    <td class="px-4 py-3 text-right"><button onclick="viewCustomerHistory('${r.u.id}')" class="px-3 py-1.5 rounded-lg border border-slate-200 hover:border-brand-red text-xs font-bold cursor-pointer whitespace-nowrap">View history</button></td>
                   </tr>`).join('')}
               </tbody>
             </table>
@@ -2575,7 +2620,7 @@
             <h4 class="font-display font-extrabold text-brand-black">Change admin password</h4>
             <input id="ap-cur" type="password" required placeholder="Current password" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 focus:border-brand-red outline-none text-sm" />
             <input id="ap-new" type="password" required minlength="8" placeholder="New password (min 8 characters)" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 focus:border-brand-red outline-none text-sm" />
-            <button class="px-4 py-2.5 rounded-xl bg-brand-black hover:bg-brand-charcoal text-white text-sm font-bold cursor-pointer">Update password</button>
+            <button type="submit" class="px-4 py-2.5 rounded-xl bg-brand-black hover:bg-brand-charcoal text-white text-sm font-bold cursor-pointer">Update password</button>
           </form>
           <div class="bg-white rounded-2xl border border-slate-200 p-5 space-y-2 text-sm text-slate-600">
             <h4 class="font-display font-extrabold text-brand-black">Payment account shown to customers</h4>
@@ -2583,7 +2628,6 @@
             <div><b>Account number:</b> <span class="font-mono">${esc(PAYMENT_ACCOUNT.number)}</span></div>
             <div><b>Account name:</b> ${esc(PAYMENT_ACCOUNT.name)}</div>
             <div><b>Payment window:</b> 10 minutes</div>
-            <p class="text-xs text-slate-500 pt-2 border-t border-slate-100">Data is stored in this browser. To see orders from every customer's device, connect the site to a backend database.</p>
           </div>
         </div>`;
     }
@@ -2592,26 +2636,32 @@
       e.preventDefault();
       const cur = document.getElementById('ap-cur').value;
       const nw = document.getElementById('ap-new').value;
-      if ((await hashPassword(ADMIN_EMAIL, cur)) !== DB.adminHash()) return showToast('Current password is incorrect', 'error');
       if (nw.length < 8) return showToast('New password must be at least 8 characters', 'error');
-      DB.setAdminHash(await hashPassword(ADMIN_EMAIL, nw));
-      e.target.reset();
-      showToast('Admin password updated');
+      const btn = e.submitter || e.target.querySelector('button[type=submit]');
+      await busy(btn, 'Updating…', async () => {
+        const check = await sb.auth.signInWithPassword({ email: currentUser().email, password: cur });
+        if (check.error) return showToast('Current password is incorrect', 'error');
+        const { error } = await sb.auth.updateUser({ password: nw });
+        if (error) return showToast(friendlyError(error), 'error');
+        e.target.reset();
+        showToast('Admin password updated');
+      });
     }
 
-    function openAdminOrder(id) {
-      const o = DB.getOrder(id);
+    async function openAdminOrder(id) {
+      const o = adminData.orders.find(x => x.id === id);
       if (!o) return;
-      const r = DB.receipt(id);
-      const user = DB.users().find(u => u.id === o.userId);
-      document.getElementById('aom-title').innerHTML = `<span class="font-mono">${esc(o.id)}</span> <span class="align-middle ml-1">${statusPill(o)}</span>`;
-      const receiptHtml = r
-        ? (r.type.startsWith('image/')
-            ? `<a href="${r.dataUrl}" target="_blank" rel="noopener"><img src="${r.dataUrl}" alt="Payment receipt" class="w-full max-h-[420px] object-contain rounded-xl border border-slate-200 bg-slate-50" /></a>`
-            : `<div class="rounded-xl border border-slate-200 p-4 flex items-center justify-between gap-3"><span class="text-sm font-semibold">${esc(r.name)}</span><a href="${r.dataUrl}" download="${esc(o.id)}-receipt.pdf" class="px-3 py-1.5 rounded-lg bg-brand-black text-white text-xs font-bold">Download PDF</a></div>`)
-          + `<div class="mt-2 text-xs text-slate-500">Uploaded ${fmtDate(r.uploadedAt)} · ${o.paidWithinWindow ? '<span class="text-emerald-700 font-semibold">within the 10-minute window</span>' : '<span class="text-amber-700 font-semibold">after the window expired</span>'}</div>`
-        : `<div class="rounded-xl border border-dashed border-slate-300 p-6 text-center text-sm text-slate-500">No receipt uploaded yet.</div>`;
+      const user = adminData.users.find(u => u.id === o.userId);
 
+      // Compare order prices with the current catalogue to catch tampering
+      const priceIssues = o.items.filter(i => {
+        const p = PRODUCTS.find(pr => pr.id === i.id);
+        return !p || p.price !== i.price;
+      });
+      const expected = o.items.reduce((s, i) => s + i.price * i.qty, 0);
+      const totalMismatch = Math.abs(expected - o.total) > 0.5;
+
+      document.getElementById('aom-title').innerHTML = `<span class="font-mono">${esc(o.id)}</span> <span class="align-middle ml-1">${statusPill(o)}</span>`;
       document.getElementById('aom-body').innerHTML = `
         <div class="grid md:grid-cols-2 gap-6">
           <div class="space-y-5">
@@ -2627,6 +2677,7 @@
             </div>
             <div>
               <div class="text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-2">Items</div>
+              ${(priceIssues.length || totalMismatch) ? `<div class="mb-2 px-3 py-2 rounded-lg bg-red-50 border border-red-200 text-xs font-semibold text-red-700">Warning: prices on this order don't match your current catalogue${totalMismatch ? ' and the total doesn\'t add up' : ''}. Check before confirming.</div>` : ''}
               <div class="rounded-xl border border-slate-200 divide-y divide-slate-100 text-sm">
                 ${o.items.map(i => `<div class="flex justify-between gap-3 px-3.5 py-2"><span>${i.qty}× ${esc(i.name)}</span><span class="font-semibold whitespace-nowrap">${formatNaira(i.price * i.qty)}</span></div>`).join('')}
                 <div class="flex justify-between gap-3 px-3.5 py-2.5 bg-slate-50 font-extrabold"><span>Total</span><span class="text-brand-red">${formatNaira(o.total)}</span></div>
@@ -2635,7 +2686,7 @@
             <div>
               <div class="text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-2">History</div>
               <ol class="space-y-2 text-xs">
-                ${(o.history || []).map(h => `<li class="flex gap-2.5"><span class="w-1.5 h-1.5 rounded-full bg-brand-red mt-1.5 shrink-0"></span><span><b class="text-brand-black">${esc(h.note || STATUS_META[h.status]?.label || h.status)}</b><br><span class="text-slate-500">${fmtDate(h.at)} · ${esc(h.by)}</span></span></li>`).join('')}
+                ${o.history.map(h => `<li class="flex gap-2.5"><span class="w-1.5 h-1.5 rounded-full bg-brand-red mt-1.5 shrink-0"></span><span><b class="text-brand-black">${esc(h.note || STATUS_META[h.status]?.label || h.status)}</b><br><span class="text-slate-500">${fmtDate(h.at)} · ${esc(h.by)}</span></span></li>`).join('')}
               </ol>
             </div>
           </div>
@@ -2643,48 +2694,60 @@
             <div>
               <div class="text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-2">Payment receipt</div>
               ${o.senderName ? `<div class="text-sm mb-2">Sender name: <b>${esc(o.senderName)}</b></div>` : ''}
-              ${receiptHtml}
+              <div id="aom-receipt">${o.receiptPath ? '<div class="rounded-xl border border-slate-200 p-6 text-center text-sm text-slate-500">Loading receipt…</div>' : '<div class="rounded-xl border border-dashed border-slate-300 p-6 text-center text-sm text-slate-500">No receipt uploaded yet.</div>'}</div>
+              ${o.receiptAt ? `<div class="mt-2 text-xs text-slate-500">Uploaded ${fmtDate(o.receiptAt)} · ${o.paidWithinWindow ? '<span class="text-emerald-700 font-semibold">within the 10-minute window</span>' : '<span class="text-amber-700 font-semibold">after the window expired</span>'}</div>` : ''}
             </div>
             <div class="rounded-xl bg-slate-50 border border-slate-200 p-4 space-y-3">
               <div class="text-[11px] font-bold uppercase tracking-wider text-slate-400">Verify payment</div>
               <p class="text-xs text-slate-500">Check your Ecobank statement for ${formatNaira(o.total)} from “${esc(o.senderName || o.customer.name)}” before confirming.</p>
               <textarea id="aom-note" rows="2" placeholder="Note to customer (optional)" class="w-full px-3 py-2 rounded-lg border border-slate-200 focus:border-brand-red outline-none text-sm">${esc(o.adminNote || '')}</textarea>
               <div class="flex flex-wrap gap-2">
-                <button onclick="adminSetStatus('${o.id}', 'confirmed')" class="flex-1 px-3 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer">Confirm payment</button>
-                <button onclick="adminSetStatus('${o.id}', 'rejected')" class="flex-1 px-3 py-2.5 rounded-lg bg-white border border-red-300 text-red-700 hover:bg-red-50 text-xs font-bold cursor-pointer">Not received</button>
+                <button onclick="adminSetStatus(this, '${o.id}', 'confirmed')" class="flex-1 px-3 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer">Confirm payment</button>
+                <button onclick="adminSetStatus(this, '${o.id}', 'rejected')" class="flex-1 px-3 py-2.5 rounded-lg bg-white border border-red-300 text-red-700 hover:bg-red-50 text-xs font-bold cursor-pointer">Not received</button>
               </div>
-              <a href="https://wa.me/${esc(o.customer.phone.replace(/\D/g, '').replace(/^0/, '234'))}?text=${encodeURIComponent(`Hello ${o.customer.name}, this is Kerifax Energy regarding your order ${o.id}.`)}" target="_blank" rel="noopener" class="block text-center px-3 py-2 rounded-lg bg-white border border-slate-200 hover:border-emerald-500 text-xs font-bold text-emerald-700">Message customer on WhatsApp</a>
+              <a href="https://wa.me/${esc(String(o.customer.phone || '').replace(/\D/g, '').replace(/^0/, '234'))}?text=${encodeURIComponent(`Hello ${o.customer.name}, this is Kerifax Energy regarding your order ${o.id}.`)}" target="_blank" rel="noopener" class="block text-center px-3 py-2 rounded-lg bg-white border border-slate-200 hover:border-emerald-500 text-xs font-bold text-emerald-700">Message customer on WhatsApp</a>
             </div>
           </div>
         </div>`;
       showModal('admin-order-modal');
+
+      if (o.receiptPath) {
+        const { data, error } = await sb.storage.from('receipts').createSignedUrl(o.receiptPath, 3600);
+        const box = document.getElementById('aom-receipt');
+        if (!box) return;
+        if (error || !data) { box.innerHTML = `<div class="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">Could not load receipt: ${esc(friendlyError(error))}</div>`; return; }
+        box.innerHTML = (o.receiptType || '').startsWith('image/')
+          ? `<a href="${esc(data.signedUrl)}" target="_blank" rel="noopener"><img src="${esc(data.signedUrl)}" alt="Payment receipt" class="w-full max-h-[420px] object-contain rounded-xl border border-slate-200 bg-slate-50" /></a>`
+          : `<div class="rounded-xl border border-slate-200 p-4 flex items-center justify-between gap-3"><span class="text-sm font-semibold truncate">${esc(o.receiptName || 'Receipt.pdf')}</span><a href="${esc(data.signedUrl)}" target="_blank" rel="noopener" class="px-3 py-1.5 rounded-lg bg-brand-black text-white text-xs font-bold whitespace-nowrap">Open PDF</a></div>`;
+      }
     }
     function closeAdminOrder() { hideModal('admin-order-modal'); }
 
-    function adminSetStatus(id, status) {
-      const o = DB.getOrder(id);
+    async function adminSetStatus(btn, id, status) {
+      const o = adminData.orders.find(x => x.id === id);
       if (!o) return;
       const note = document.getElementById('aom-note').value.trim();
-      const now = Date.now();
-      DB.updateOrder(id, {
-        status,
-        adminNote: note,
-        history: [...(o.history || []), { at: now, status, by: 'admin', note: (status === 'confirmed' ? 'Payment confirmed' : 'Marked as not received') + (note ? ` — ${note}` : '') }]
+      await busy(btn, 'Saving…', async () => {
+        const history = [...o.history.map(h => ({ ...h, at: new Date(h.at).toISOString() })),
+          { at: new Date().toISOString(), status, by: 'admin', note: (status === 'confirmed' ? 'Payment confirmed' : 'Marked as not received') + (note ? ` — ${note}` : '') }];
+        const { data, error } = await sb.from('orders').update({ status, admin_note: note || null, history }).eq('id', id).select().single();
+        if (error) return showToast(friendlyError(error), 'error');
+        const i = adminData.orders.findIndex(x => x.id === id);
+        adminData.orders[i] = mapOrder(data);
+        showToast(status === 'confirmed' ? `Payment confirmed for ${id}` : `${id} marked as not received`);
+        renderAdmin(false);
+        openAdminOrder(id);
       });
-      showToast(status === 'confirmed' ? `Payment confirmed for ${id}` : `${id} marked as not received`);
-      openAdminOrder(id);
-      renderAdmin();
     }
 
     function exportOrdersCSV() {
-      const orders = DB.orders().sort((a, b) => b.createdAt - a.createdAt);
       const head = ['Reference', 'Created', 'Customer', 'Email', 'Phone', 'Hub', 'Address', 'Items', 'Total (NGN)', 'Status', 'Sender name', 'Receipt uploaded', 'Within 10 min', 'Admin note'];
-      const rows = orders.map(o => [
+      const rows = adminData.orders.map(o => [
         o.id, fmtDate(o.createdAt), o.customer.name, o.customer.email, o.customer.phone, o.hub, o.address || '',
         o.items.map(i => `${i.qty}x ${i.name}`).join('; '), o.total, STATUS_META[orderStatus(o)].label,
         o.senderName || '', o.receiptAt ? fmtDate(o.receiptAt) : '', o.receiptAt ? (o.paidWithinWindow ? 'Yes' : 'No') : '', o.adminNote || ''
       ]);
-      const csv = [head, ...rows].map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\r\n');
+      const csv = [head, ...rows].map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\r\n');
       const blob = new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8' });
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
@@ -2693,7 +2756,6 @@
       setTimeout(() => URL.revokeObjectURL(a.href), 1000);
     }
 
-    // Open admin with yoursite.com/#admin
     function checkAdminHash() { if (location.hash === '#admin') openAdmin(); }
     window.addEventListener('hashchange', checkAdminHash);
 
@@ -2706,7 +2768,7 @@
     renderAppliances();
     updateCalculator();
     renderAccountSlot();
-    checkAdminHash();
+    initAuth().finally(checkAdminHash);
   </script>
 </body>
 </html>
