@@ -186,7 +186,7 @@
           <!-- Trust Metrics -->
           <div class="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-4 border-t border-white/10">
             <div>
-              <div class="font-display text-2xl font-extrabold text-white">25</div>
+              <div id="sku-count" class="font-display text-2xl font-extrabold text-white">25</div>
               <div class="text-xs text-slate-400">Verified Solar SKUs</div>
             </div>
             <div>
@@ -852,6 +852,22 @@
     </div>
   </div>
 
+
+  <!-- Admin: product editor -->
+  <div id="product-modal" class="fixed inset-0 z-[75] hidden bg-brand-black/70 backdrop-blur-xs items-center justify-center p-3 sm:p-4">
+    <div class="bg-white rounded-2xl max-w-4xl w-full overflow-hidden shadow-modal border border-slate-200 max-h-[94vh] flex flex-col">
+      <div class="px-6 py-4 border-b border-slate-100 flex items-center justify-between gap-3">
+        <div>
+          <div class="text-[11px] font-bold uppercase tracking-wider text-slate-400">Catalogue</div>
+          <h3 id="pe-title" class="font-display font-extrabold text-lg text-brand-black">Edit product</h3>
+        </div>
+        <button onclick="closeProductEditor()" class="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500 cursor-pointer" aria-label="Close">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div id="pe-body" class="p-5 sm:p-6 overflow-y-auto custom-scroll"></div>
+    </div>
+  </div>
   <!-- Toast Container -->
   <div id="toast-container" class="fixed bottom-5 right-5 z-[90] space-y-2.5 pointer-events-none"></div>
 
@@ -1742,64 +1758,6 @@
       updateCalculator();
     }
 
-    function updateCalculator() {
-      const hours = Number(document.getElementById('backup-hours').value);
-      document.getElementById('backup-hours-label').textContent = `${hours} hrs`;
-
-      const totalWatts = APPLIANCES.reduce((sum, app) => sum + (state.applianceCounts[app.id] || 0) * app.watts, 0);
-      const neededKwh = Number(((totalWatts * hours) / 1000).toFixed(1));
-
-      document.getElementById('calc-watts').textContent = `${totalWatts.toLocaleString()} W`;
-      document.getElementById('calc-kwh').textContent = `${neededKwh} kWh`;
-
-      let inv;
-      if (totalWatts <= 1200) inv = PRODUCTS.find(p => p.id === 'haisic-inv-1-5kva');
-      else if (totalWatts <= 3200) inv = PRODUCTS.find(p => p.id === 'haisic-inv-4-2kva');
-      else if (totalWatts <= 4800) inv = PRODUCTS.find(p => p.id === 'felicity-inv-6kva');
-      else inv = PRODUCTS.find(p => p.id === 'felicity-inv-12kva');
-
-      let bat;
-      if (neededKwh <= 4.5) bat = PRODUCTS.find(p => p.id === 'haisic-bat-4kwh');
-      else if (neededKwh <= 8.5) bat = PRODUCTS.find(p => p.id === 'haisic-bat-8kwh');
-      else if (neededKwh <= 11) bat = PRODUCTS.find(p => p.id === 'felicity-bat-10kwh');
-      else bat = PRODUCTS.find(p => p.id === 'haisic-bat-16kwh');
-
-      const panel = PRODUCTS.find(p => p.id === 'jinko-650w-bifacial');
-      const panelCount = Math.max(1, Math.min(8, Math.ceil((totalWatts * 1.15) / 650)));
-
-      currentRecommended = [inv, bat].filter(Boolean);
-
-      const recBox = document.getElementById('calc-recommendations');
-      recBox.innerHTML = `
-        <div class="p-3 rounded-xl bg-white/5 border border-white/10 flex items-center justify-between gap-2">
-          <div>
-            <div class="text-[11px] text-slate-400">Inverter</div>
-            <div class="text-xs sm:text-sm font-bold text-white">${inv.name}</div>
-          </div>
-          <div class="text-xs font-extrabold text-amber-400 shrink-0">${formatNaira(inv.price)}</div>
-        </div>
-        <div class="p-3 rounded-xl bg-white/5 border border-white/10 flex items-center justify-between gap-2">
-          <div>
-            <div class="text-[11px] text-slate-400">Battery Storage</div>
-            <div class="text-xs sm:text-sm font-bold text-white">${bat.name}</div>
-          </div>
-          <div class="text-xs font-extrabold text-amber-400 shrink-0">${formatNaira(bat.price)}</div>
-        </div>
-        <div class="p-3 rounded-xl bg-white/5 border border-white/10 flex items-center justify-between gap-2">
-          <div>
-            <div class="text-[11px] text-slate-400">Suggested Solar Array</div>
-            <div class="text-xs sm:text-sm font-bold text-white">${panelCount}x ${panel.name}</div>
-          </div>
-          <div class="text-xs font-extrabold text-amber-400 shrink-0">${formatNaira(panel.price * panelCount)}</div>
-        </div>
-      `;
-
-      const waMsg = encodeURIComponent(
-        `Hello Kerifax Energy, my estimated load is ${totalWatts}W for ${hours}h backup (${neededKwh}kWh). Recommended: ${inv.name} + ${bat.name} + ${panelCount}x ${panel.name}.`
-      );
-      document.getElementById('calc-whatsapp-link').href = `https://wa.me/${WHATSAPP_NUMBER}?text=${waMsg}`;
-    }
-
     function addRecommendedBundleToCart() {
       currentRecommended.forEach(item => {
         if (item && item.inStock) addToCart(item.id, 1);
@@ -2399,7 +2357,7 @@
        ADMIN CONSOLE
        ===================================================================== */
     const adminUI = { tab: 'transactions', search: '', status: 'all', customer: null };
-    const adminData = { orders: [], users: [], ok: false };
+    const adminData = { orders: [], users: [], products: [], ok: false };
 
     async function checkIsAdmin() {
       if (!sb || !currentUser()) return false;
@@ -2472,6 +2430,7 @@
       if (o.error || p.error) throw (o.error || p.error);
       adminData.orders = o.data.map(mapOrder);
       adminData.users = p.data.map(u => ({ id: u.id, name: u.name || u.email, email: u.email, phone: u.phone || '', createdAt: Date.parse(u.created_at) }));
+      await loadAdminProducts();
     }
 
     async function renderAdmin(refresh = true) {
@@ -2522,6 +2481,7 @@
           <div class="flex flex-wrap items-center gap-1.5 p-1 rounded-xl bg-slate-200/70 w-fit">
             ${tabBtn('transactions', 'Transactions', orders.length)}
             ${tabBtn('customers', 'Customers', users.length)}
+            ${tabBtn('products', 'Products', adminData.products.length)}
             ${tabBtn('settings', 'Settings')}
           </div>
           <div id="admin-tab-body"></div>
@@ -2529,6 +2489,7 @@
 
       if (adminUI.tab === 'transactions') renderAdminTransactions();
       else if (adminUI.tab === 'customers') renderAdminCustomers();
+      else if (adminUI.tab === 'products') renderAdminProducts();
       else renderAdminSettings();
     }
 
@@ -2654,7 +2615,8 @@
       const user = adminData.users.find(u => u.id === o.userId);
 
       // Compare order prices with the current catalogue to catch tampering
-      const priceIssues = o.items.filter(i => {
+      // Once the catalogue is in the database, prices are checked when the order is placed
+      const priceIssues = catalogSource === 'db' ? [] : o.items.filter(i => {
         const p = PRODUCTS.find(pr => pr.id === i.id);
         return !p || p.price !== i.price;
       });
@@ -2760,6 +2722,515 @@
     window.addEventListener('hashchange', checkAdminHash);
 
 
+    /* =====================================================================
+       PRODUCT CATALOGUE (Supabase) + ADMIN PRODUCT EDITOR
+       The products built into this page are only a fallback. Once the
+       catalogue is in Supabase, the store shows the database version.
+       ===================================================================== */
+
+    const CATEGORIES = ['Hybrid Inverter', 'Lithium-Ion Battery', 'All-in-One & Power Tank', 'Solar Panel'];
+    const BUILTIN_PRODUCTS = PRODUCTS.slice();
+    let catalogSource = 'builtin';
+    var currentRecommended = [];
+
+    function priceLabelFor(price) {
+      if (price == null) return 'Out of Stock';
+      const n = Number(price);
+      const trim = v => String(Number(v.toFixed(2)));
+      if (n >= 1e6) return trim(n / 1e6) + 'm';
+      if (n >= 1e3) return trim(n / 1e3) + 'k';
+      return String(n);
+    }
+
+    function rowToProduct(r) {
+      const price = r.price == null ? null : Number(r.price);
+      const inStock = !!r.in_stock && price != null;
+      return {
+        id: r.id,
+        image: r.image_url || '',
+        brand: r.brand || '',
+        category: r.category || '',
+        name: r.name || '',
+        price,
+        priceLabel: inStock ? priceLabelFor(price) : 'Out of Stock',
+        inStock,
+        rating: r.rating || '',
+        watts: Number(r.watts) || 0,
+        kwhCapacity: r.kwh_capacity == null ? undefined : Number(r.kwh_capacity),
+        desc: r.description || '',
+        specs: Array.isArray(r.specs) ? r.specs : [],
+        visible: r.visible !== false,
+        sortOrder: r.sort_order ?? 1000,
+        rawInStock: !!r.in_stock
+      };
+    }
+
+    function applyCatalog(rows) {
+      const list = rows.filter(r => r.visible !== false).map(rowToProduct);
+      PRODUCTS.length = 0;
+      PRODUCTS.push(...list);
+      catalogSource = 'db';
+      refreshStorefront();
+    }
+
+    async function loadCatalogFromDb() {
+      if (!sb) return;
+      try {
+        const { data, error } = await sb.from('products').select('*').order('sort_order').order('name');
+        if (error || !data || !data.length) return; // keep the built-in catalogue
+        applyCatalog(data);
+      } catch (e) { console.warn('Catalogue load failed, using built-in list', e); }
+    }
+
+    function refreshStorefront() {
+      renderBrandFilters();
+      renderCatalog();
+      updateCalculator();
+      syncCartWithCatalog();
+      syncHeroCards();
+      const sku = document.getElementById('sku-count');
+      if (sku) sku.textContent = PRODUCTS.length;
+    }
+
+    function renderBrandFilters() {
+      const wrap = document.getElementById('brand-filters');
+      if (!wrap) return;
+      const brands = [...new Set(PRODUCTS.map(p => p.brand).filter(Boolean))];
+      if (state.brand !== 'All' && !brands.includes(state.brand)) state.brand = 'All';
+      const btn = (b, label) => {
+        const active = state.brand === b;
+        return `<button data-brand="${esc(b)}" onclick="setBrand(this.dataset.brand)" class="brand-btn px-4 py-2 rounded-xl text-xs sm:text-sm ${active ? 'font-bold bg-brand-black text-white' : 'font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700'} transition cursor-pointer">${esc(label)}</button>`;
+      };
+      wrap.innerHTML = btn('All', 'All Brands') + brands.map(b => btn(b, b)).join('');
+    }
+
+    function syncCartWithCatalog() {
+      let removed = [];
+      state.cart = state.cart.filter(item => {
+        const p = PRODUCTS.find(x => x.id === item.id);
+        if (!p || !p.inStock) { removed.push(item.name); return false; }
+        item.price = p.price; item.name = p.name;
+        return true;
+      });
+      saveCart(); renderCart();
+      if (removed.length) showToast(`Removed from cart (no longer available): ${removed.join(', ')}`, 'error');
+    }
+
+    function syncHeroCards() {
+      document.querySelectorAll('section.hero-grid-bg [onclick^="openQuickView("]').forEach(card => {
+        const m = card.getAttribute('onclick').match(/openQuickView\('([^']+)'\)/);
+        const p = m && PRODUCTS.find(x => x.id === m[1]);
+        if (!p) { card.style.display = 'none'; return; }
+        card.style.display = '';
+        const title = card.querySelector('.text-sm.font-bold');
+        const price = card.querySelector('.text-amber-400');
+        if (title) title.textContent = p.name;
+        if (price) price.textContent = p.inStock ? formatNaira(p.price) : 'Out of Stock';
+      });
+    }
+
+    // Calculator: picks the cheapest in-stock product that is big enough
+    function pickBest(list, valueOf, needed) {
+      const usable = list.filter(p => valueOf(p) > 0);
+      const enough = usable.filter(p => valueOf(p) >= needed).sort((a, b) => (a.price || 0) - (b.price || 0));
+      if (enough.length) return enough[0];
+      return usable.sort((a, b) => valueOf(b) - valueOf(a))[0] || null;
+    }
+
+    function updateCalculator() {
+      const hours = Number(document.getElementById('backup-hours').value);
+      document.getElementById('backup-hours-label').textContent = `${hours} hrs`;
+
+      const totalWatts = APPLIANCES.reduce((sum, app) => sum + (state.applianceCounts[app.id] || 0) * app.watts, 0);
+      const neededKwh = Number(((totalWatts * hours) / 1000).toFixed(1));
+      document.getElementById('calc-watts').textContent = `${totalWatts.toLocaleString()} W`;
+      document.getElementById('calc-kwh').textContent = `${neededKwh} kWh`;
+
+      const avail = PRODUCTS.filter(p => p.inStock);
+      const inv = pickBest(avail.filter(p => p.category === 'Hybrid Inverter'), p => p.watts, totalWatts);
+      const bat = pickBest(avail.filter(p => p.category === 'Lithium-Ion Battery'), p => p.kwhCapacity || 0, neededKwh);
+      const panel = avail.filter(p => p.category === 'Solar Panel' && p.watts > 0).sort((a, b) => b.watts - a.watts)[0] || null;
+      const panelCount = panel ? Math.max(1, Math.min(8, Math.ceil((totalWatts * 1.15) / panel.watts))) : 0;
+
+      currentRecommended = [inv, bat].filter(Boolean);
+
+      const row = (label, name, price) => `
+        <div class="p-3 rounded-xl bg-white/5 border border-white/10 flex items-center justify-between gap-2">
+          <div>
+            <div class="text-[11px] text-slate-400">${label}</div>
+            <div class="text-xs sm:text-sm font-bold text-white">${esc(name)}</div>
+          </div>
+          <div class="text-xs font-extrabold text-amber-400 shrink-0">${formatNaira(price)}</div>
+        </div>`;
+      const parts = [];
+      if (inv) parts.push(row('Inverter', inv.name, inv.price));
+      if (bat) parts.push(row('Battery Storage', bat.name, bat.price));
+      if (panel) parts.push(row('Suggested Solar Array', `${panelCount}x ${panel.name}`, panel.price * panelCount));
+      document.getElementById('calc-recommendations').innerHTML = parts.length ? parts.join('')
+        : `<div class="p-3 rounded-xl bg-white/5 border border-white/10 text-xs text-slate-300">Ask our engineer for a custom recommendation.</div>`;
+
+      const recText = [inv && inv.name, bat && bat.name, panel && `${panelCount}x ${panel.name}`].filter(Boolean).join(' + ') || 'a custom setup';
+      const waMsg = encodeURIComponent(`Hello Kerifax Energy, my estimated load is ${totalWatts}W for ${hours}h backup (${neededKwh}kWh). Recommended: ${recText}.`);
+      document.getElementById('calc-whatsapp-link').href = `https://wa.me/${WHATSAPP_NUMBER}?text=${waMsg}`;
+    }
+
+    /* ---------------- Admin: Products tab ---------------- */
+    const adminProductsUI = { search: '', cat: 'All' };
+
+    async function loadAdminProducts() {
+      const { data, error } = await sb.from('products').select('*').order('sort_order').order('name');
+      if (error) throw error;
+      adminData.products = data.map(rowToProduct);
+      if (data.length) applyCatalog(data);
+    }
+
+    function renderAdminProducts() {
+      const body = document.getElementById('admin-tab-body');
+      if (!body) return;
+      const all = adminData.products || [];
+      const q = adminProductsUI.search.toLowerCase();
+      const list = all.filter(p =>
+        (adminProductsUI.cat === 'All' || p.category === adminProductsUI.cat) &&
+        (!q || [p.name, p.brand, p.category, p.rating].join(' ').toLowerCase().includes(q)));
+
+      const banner = !all.length ? `
+        <div class="mb-4 rounded-2xl border-2 border-amber-300 bg-amber-50 p-5">
+          <div class="font-display font-extrabold text-brand-black">Your catalogue isn't in the database yet</div>
+          <p class="text-sm text-slate-700 mt-1">Import the ${BUILTIN_PRODUCTS.length} products currently on your website (with their photos) so you can edit them here. You only need to do this once.</p>
+          <div class="mt-3 flex flex-wrap items-center gap-3">
+            <button onclick="importBuiltinCatalog(this)" class="px-4 py-2.5 rounded-xl bg-brand-black hover:bg-brand-charcoal text-white text-sm font-bold cursor-pointer">Import current products</button>
+            <span id="import-status" class="text-xs font-semibold text-slate-600"></span>
+          </div>
+        </div>` : '';
+
+      body.innerHTML = banner + `
+        <div class="bg-white rounded-2xl border border-slate-200 overflow-hidden">
+          <div class="p-4 border-b border-slate-100 flex flex-wrap items-center gap-2.5">
+            <input id="prod-search" value="${esc(adminProductsUI.search)}" oninput="adminProductsUI.search=this.value; renderAdminProducts(); const s=document.getElementById('prod-search'); s.focus(); s.setSelectionRange(s.value.length, s.value.length);" placeholder="Search products…" class="flex-1 min-w-[180px] px-3.5 py-2 rounded-xl border border-slate-200 focus:border-brand-red outline-none text-sm" />
+            <select onchange="adminProductsUI.cat=this.value; renderAdminProducts()" class="px-3 py-2 rounded-xl border border-slate-200 bg-white text-sm font-medium">
+              ${['All', ...CATEGORIES].map(c => `<option value="${esc(c)}" ${adminProductsUI.cat === c ? 'selected' : ''}>${c === 'All' ? 'All categories' : esc(c)}</option>`).join('')}
+            </select>
+            <button onclick="openProductEditor()" ${!all.length ? 'disabled title="Import your current products first"' : ''} class="px-4 py-2 rounded-xl bg-brand-red hover:bg-brand-redDark disabled:bg-slate-300 disabled:cursor-not-allowed text-white text-sm font-bold cursor-pointer">+ Add product</button>
+          </div>
+          ${!list.length ? `<div class="p-10 text-center text-sm text-slate-500">${all.length ? 'No products match.' : 'No products in the database yet.'}</div>` : `
+          <div class="overflow-x-auto">
+            <table class="w-full text-sm min-w-[820px]">
+              <thead class="bg-slate-50 text-[11px] uppercase tracking-wider text-slate-500">
+                <tr><th class="text-left px-4 py-3">Product</th><th class="text-left px-4 py-3">Category</th><th class="text-right px-4 py-3">Price</th><th class="text-center px-4 py-3">In stock</th><th class="text-center px-4 py-3">On website</th><th class="px-4 py-3"></th></tr>
+              </thead>
+              <tbody class="divide-y divide-slate-100">
+                ${list.map(p => `
+                  <tr class="hover:bg-slate-50/70 ${p.visible ? '' : 'opacity-60'}">
+                    <td class="px-4 py-3">
+                      <div class="flex items-center gap-3">
+                        <div class="w-12 h-12 rounded-lg border border-slate-200 bg-white overflow-hidden shrink-0 flex items-center justify-center">
+                          ${p.image ? `<img src="${esc(p.image)}" alt="" class="w-full h-full object-contain" loading="lazy" />` : '<span class="text-[9px] font-bold text-slate-400">NO IMAGE</span>'}
+                        </div>
+                        <div class="min-w-0">
+                          <div class="font-semibold text-brand-black">${esc(p.name)}</div>
+                          <div class="text-xs text-slate-500">${esc(p.brand)}${p.rating ? ' · ' + esc(p.rating) : ''}</div>
+                        </div>
+                      </div>
+                    </td>
+                    <td class="px-4 py-3 text-slate-600 whitespace-nowrap">${esc(p.category)}</td>
+                    <td class="px-4 py-3 text-right font-bold whitespace-nowrap">${p.price == null ? '<span class="text-slate-400">No price</span>' : formatNaira(p.price)}</td>
+                    <td class="px-4 py-3 text-center"><input type="checkbox" ${p.rawInStock ? 'checked' : ''} onchange="quickToggleProduct(this, '${p.id}', 'in_stock')" class="w-4 h-4 accent-emerald-600 cursor-pointer" aria-label="In stock" /></td>
+                    <td class="px-4 py-3 text-center"><input type="checkbox" ${p.visible ? 'checked' : ''} onchange="quickToggleProduct(this, '${p.id}', 'visible')" class="w-4 h-4 accent-brand-red cursor-pointer" aria-label="Show on website" /></td>
+                    <td class="px-4 py-3 text-right"><button onclick="openProductEditor('${p.id}')" class="px-3 py-1.5 rounded-lg bg-brand-black hover:bg-brand-charcoal text-white text-xs font-bold cursor-pointer">Edit</button></td>
+                  </tr>`).join('')}
+              </tbody>
+            </table>
+          </div>`}
+        </div>
+        <p class="mt-3 text-xs text-slate-500">Changes appear on your store straight away. Untick "On website" to hide a product without deleting it.</p>`;
+    }
+
+    async function quickToggleProduct(el, id, field) {
+      const p = adminData.products.find(x => x.id === id);
+      if (field === 'in_stock' && el.checked && p && p.price == null) {
+        el.checked = false;
+        return showToast('Set a price first (click Edit)', 'error');
+      }
+      el.disabled = true;
+      const { error } = await sb.from('products').update({ [field]: el.checked }).eq('id', id);
+      el.disabled = false;
+      if (error) { el.checked = !el.checked; return showToast(friendlyError(error), 'error'); }
+      await loadAdminProducts();
+      renderAdminProducts();
+      showToast('Saved');
+    }
+
+    /* ---------------- Admin: product editor ---------------- */
+    let editingProduct = null;
+    let peImage = { url: '', blob: null, previewUrl: null, removed: false };
+
+    function slugify(s) {
+      return String(s).toLowerCase().replace(/&/g, 'and').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 50) || 'product';
+    }
+
+    function openProductEditor(id) {
+      editingProduct = id ? adminData.products.find(p => p.id === id) : null;
+      const p = editingProduct || { brand: '', category: CATEGORIES[0], name: '', price: null, rawInStock: true, visible: true, rating: '', watts: 0, kwhCapacity: undefined, desc: '', specs: [], image: '', sortOrder: ((adminData.products.reduce((m, x) => Math.max(m, x.sortOrder || 0), 0)) + 10) };
+      peImage = { url: p.image || '', blob: null, previewUrl: null, removed: false };
+      const brands = [...new Set(adminData.products.map(x => x.brand).filter(Boolean))];
+      const input = 'w-full px-3.5 py-2.5 rounded-xl border border-slate-200 focus:border-brand-red focus:ring-2 focus:ring-brand-red/15 outline-none text-sm';
+      const label = 'block text-xs font-bold text-slate-700 mb-1';
+
+      document.getElementById('pe-title').textContent = editingProduct ? 'Edit product' : 'Add a new product';
+      document.getElementById('pe-body').innerHTML = `
+        <form id="pe-form" onsubmit="saveProduct(event)" class="grid md:grid-cols-5 gap-6">
+          <div class="md:col-span-2 space-y-3">
+            <div class="${label}">Product photo</div>
+            <label for="pe-file" class="block aspect-square rounded-2xl border-2 border-dashed border-slate-300 hover:border-brand-red bg-slate-50 overflow-hidden cursor-pointer transition">
+              <input id="pe-file" type="file" accept="image/jpeg,image/png,image/webp" class="hidden" onchange="handleProductImage(this.files[0])" />
+              <div id="pe-image-preview" class="w-full h-full flex items-center justify-center"></div>
+            </label>
+            <div class="flex gap-2">
+              <button type="button" onclick="document.getElementById('pe-file').click()" class="flex-1 px-3 py-2 rounded-lg border border-slate-200 hover:border-brand-red text-xs font-bold cursor-pointer">Choose photo</button>
+              <button type="button" onclick="removeProductImage()" class="px-3 py-2 rounded-lg border border-slate-200 hover:border-red-400 text-xs font-bold text-red-600 cursor-pointer">Remove</button>
+            </div>
+            <p class="text-[11px] text-slate-500">JPG, PNG or WEBP, max 5MB. A square photo on a white background looks best. With no photo, the store shows a branded graphic instead.</p>
+          </div>
+
+          <div class="md:col-span-3 space-y-4">
+            <div>
+              <label for="pe-name" class="${label}">Product name *</label>
+              <input id="pe-name" required value="${esc(p.name)}" placeholder="e.g. Felicity 8kVA Hybrid Inverter 48V" class="${input}" />
+            </div>
+            <div class="grid sm:grid-cols-2 gap-3">
+              <div>
+                <label for="pe-brand" class="${label}">Brand *</label>
+                <input id="pe-brand" required list="pe-brands" value="${esc(p.brand)}" placeholder="e.g. Felicity" class="${input}" />
+                <datalist id="pe-brands">${brands.map(b => `<option value="${esc(b)}"></option>`).join('')}</datalist>
+              </div>
+              <div>
+                <label for="pe-category" class="${label}">Category *</label>
+                <select id="pe-category" onchange="updateCalcFieldHints()" class="${input} bg-white">
+                  ${CATEGORIES.map(c => `<option value="${esc(c)}" ${p.category === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}
+                </select>
+              </div>
+            </div>
+            <div class="grid sm:grid-cols-2 gap-3">
+              <div>
+                <label for="pe-price" class="${label}">Price (₦)</label>
+                <input id="pe-price" type="number" min="1" step="1" inputmode="numeric" value="${p.price ?? ''}" placeholder="e.g. 680000" class="${input}" />
+                <div id="pe-price-hint" class="text-[11px] text-slate-500 mt-1"></div>
+              </div>
+              <div>
+                <label for="pe-rating" class="${label}">Short spec label</label>
+                <input id="pe-rating" value="${esc(p.rating)}" placeholder="e.g. 8kVA / 48V" class="${input}" />
+              </div>
+            </div>
+            <div class="flex flex-wrap gap-5">
+              <label class="inline-flex items-center gap-2 text-sm font-semibold text-slate-700 cursor-pointer"><input id="pe-instock" type="checkbox" ${p.rawInStock ? 'checked' : ''} class="w-4 h-4 accent-emerald-600" /> In stock</label>
+              <label class="inline-flex items-center gap-2 text-sm font-semibold text-slate-700 cursor-pointer"><input id="pe-visible" type="checkbox" ${p.visible ? 'checked' : ''} class="w-4 h-4 accent-brand-red" /> Show on website</label>
+            </div>
+            <div>
+              <label for="pe-desc" class="${label}">Description</label>
+              <textarea id="pe-desc" rows="3" placeholder="A sentence or two customers will read on the product card." class="${input}">${esc(p.desc)}</textarea>
+            </div>
+            <div>
+              <label for="pe-specs" class="${label}">Key specifications <span class="font-normal text-slate-400">(one per line)</span></label>
+              <textarea id="pe-specs" rows="4" placeholder="System Voltage: 48V DC&#10;Output Rating: 8kVA&#10;Built-in MPPT Charge Controller" class="${input} font-mono text-xs">${esc(p.specs.join('\n'))}</textarea>
+            </div>
+            <div class="rounded-xl bg-slate-50 border border-slate-200 p-4 space-y-3">
+              <div class="text-xs font-bold text-slate-700">Load calculator details <span class="font-normal text-slate-500">(used to recommend this product)</span></div>
+              <div class="grid sm:grid-cols-3 gap-3">
+                <div id="pe-watts-wrap">
+                  <label for="pe-watts" class="${label}" id="pe-watts-label">Max load (W)</label>
+                  <input id="pe-watts" type="number" min="0" step="1" value="${p.watts || ''}" class="${input}" />
+                </div>
+                <div id="pe-kwh-wrap">
+                  <label for="pe-kwh" class="${label}">Storage (kWh)</label>
+                  <input id="pe-kwh" type="number" min="0" step="0.1" value="${p.kwhCapacity ?? ''}" class="${input}" />
+                </div>
+                <div>
+                  <label for="pe-sort" class="${label}">Position</label>
+                  <input id="pe-sort" type="number" step="1" value="${p.sortOrder}" class="${input}" />
+                </div>
+              </div>
+              <p id="pe-calc-hint" class="text-[11px] text-slate-500"></p>
+            </div>
+          </div>
+
+          <div class="md:col-span-5 flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-slate-100">
+            <div>${editingProduct ? `<button type="button" onclick="deleteProduct(this)" class="px-4 py-2.5 rounded-xl border border-red-300 text-red-700 hover:bg-red-50 text-sm font-bold cursor-pointer">Delete product</button>` : ''}</div>
+            <div class="flex gap-2">
+              <button type="button" onclick="closeProductEditor()" class="px-4 py-2.5 rounded-xl border border-slate-200 text-sm font-bold cursor-pointer">Cancel</button>
+              <button type="submit" class="px-5 py-2.5 rounded-xl bg-brand-black hover:bg-brand-charcoal text-white text-sm font-bold cursor-pointer">${editingProduct ? 'Save changes' : 'Add product'}</button>
+            </div>
+          </div>
+        </form>`;
+      renderProductImagePreview();
+      updateCalcFieldHints();
+      const priceEl = document.getElementById('pe-price');
+      const showHint = () => { document.getElementById('pe-price-hint').textContent = priceEl.value ? `Shows as ${formatNaira(priceEl.value)} (${priceLabelFor(priceEl.value)})` : 'Leave empty if you don\'t have a price yet (product will show as out of stock).'; };
+      priceEl.addEventListener('input', showHint); showHint();
+      showModal('product-modal');
+    }
+    function closeProductEditor() {
+      if (peImage.previewUrl) URL.revokeObjectURL(peImage.previewUrl);
+      hideModal('product-modal');
+      editingProduct = null;
+    }
+
+    function updateCalcFieldHints() {
+      const cat = document.getElementById('pe-category').value;
+      const wattsWrap = document.getElementById('pe-watts-wrap'), kwhWrap = document.getElementById('pe-kwh-wrap');
+      const hint = document.getElementById('pe-calc-hint');
+      wattsWrap.style.opacity = cat === 'Lithium-Ion Battery' ? '0.45' : '1';
+      kwhWrap.style.opacity = (cat === 'Lithium-Ion Battery' || cat === 'All-in-One & Power Tank') ? '1' : '0.45';
+      document.getElementById('pe-watts-label').textContent = cat === 'Solar Panel' ? 'Panel power (W)' : 'Max load (W)';
+      hint.textContent = {
+        'Hybrid Inverter': 'Max load: the running power it can supply, e.g. about 800W per kVA (a 6kVA inverter ≈ 4800W).',
+        'Lithium-Ion Battery': 'Storage: the battery capacity in kWh, e.g. 5 for a 5kWh battery.',
+        'All-in-One & Power Tank': 'Fill in both the max load (W) and storage (kWh).',
+        'Solar Panel': 'Panel power: the rated wattage, e.g. 650 for a 650W panel.'
+      }[cat] || '';
+    }
+
+    function renderProductImagePreview() {
+      const box = document.getElementById('pe-image-preview');
+      const src = peImage.previewUrl || (!peImage.removed && peImage.url);
+      box.innerHTML = src
+        ? `<img src="${esc(src)}" alt="Product photo" class="w-full h-full object-contain bg-white" />`
+        : `<div class="text-center px-4"><svg class="w-8 h-8 mx-auto text-slate-400" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 16l4.6-4.6a2 2 0 012.8 0L16 16m-2-2l1.6-1.6a2 2 0 012.8 0L20 14M14 8h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg><div class="mt-2 text-xs font-bold text-slate-600">Tap to add a photo</div></div>`;
+    }
+
+    async function handleProductImage(file) {
+      if (!file) return;
+      if (!/^image\/(jpeg|png|webp)$/.test(file.type)) return showToast('Please choose a JPG, PNG or WEBP image', 'error');
+      if (file.size > 10 * 1024 * 1024) return showToast('Image is too large (max 10MB before compression)', 'error');
+      try {
+        const blob = await compressImage(file, 1200, 0.85);
+        if (blob.size > 5 * 1024 * 1024) return showToast('Image is still too large. Try a smaller photo.', 'error');
+        if (peImage.previewUrl) URL.revokeObjectURL(peImage.previewUrl);
+        peImage.blob = blob; peImage.previewUrl = URL.createObjectURL(blob); peImage.removed = false;
+        renderProductImagePreview();
+      } catch (e) { showToast('Could not read that image. Try another.', 'error'); }
+    }
+    function removeProductImage() {
+      if (peImage.previewUrl) URL.revokeObjectURL(peImage.previewUrl);
+      peImage.blob = null; peImage.previewUrl = null; peImage.removed = true;
+      renderProductImagePreview();
+    }
+
+    function storagePathFromPublicUrl(url) {
+      const marker = '/storage/v1/object/public/product-images/';
+      const i = (url || '').indexOf(marker);
+      return i >= 0 ? decodeURIComponent(url.slice(i + marker.length).split('?')[0]) : null;
+    }
+
+    async function saveProduct(e) {
+      e.preventDefault();
+      const name = document.getElementById('pe-name').value.trim();
+      const brand = document.getElementById('pe-brand').value.trim();
+      const category = document.getElementById('pe-category').value;
+      const priceRaw = document.getElementById('pe-price').value.trim();
+      const price = priceRaw ? Math.round(Number(priceRaw)) : null;
+      const inStock = document.getElementById('pe-instock').checked;
+      if (name.length < 2) return showToast('Please enter a product name', 'error');
+      if (!brand) return showToast('Please enter a brand', 'error');
+      if (!CATEGORIES.includes(category)) return showToast('Please choose a category', 'error');
+      if (price !== null && !(price > 0)) return showToast('Price must be a positive number', 'error');
+      if (inStock && price === null) return showToast('Add a price, or untick "In stock"', 'error');
+
+      const btn = e.submitter || e.target.querySelector('button[type=submit]');
+      await busy(btn, 'Saving…', async () => {
+        const id = editingProduct ? editingProduct.id : `${slugify(name)}-${uid('').toLowerCase().slice(0, 4)}`;
+        const oldUrl = editingProduct ? editingProduct.image : '';
+        let imageUrl = peImage.removed ? null : (peImage.url || null);
+
+        if (peImage.blob) {
+          const path = `${id}-${Date.now()}.jpg`;
+          const up = await sb.storage.from('product-images').upload(path, peImage.blob, { contentType: 'image/jpeg', upsert: true });
+          if (up.error) return showToast('Photo upload failed: ' + friendlyError(up.error), 'error');
+          imageUrl = sb.storage.from('product-images').getPublicUrl(path).data.publicUrl;
+        }
+
+        const kwhRaw = document.getElementById('pe-kwh').value.trim();
+        const row = {
+          id, name, brand, category, price,
+          in_stock: inStock,
+          visible: document.getElementById('pe-visible').checked,
+          rating: document.getElementById('pe-rating').value.trim() || null,
+          description: document.getElementById('pe-desc').value.trim() || null,
+          specs: document.getElementById('pe-specs').value.split('\n').map(s => s.trim()).filter(Boolean),
+          watts: Number(document.getElementById('pe-watts').value) || 0,
+          kwh_capacity: kwhRaw ? Number(kwhRaw) : null,
+          sort_order: parseInt(document.getElementById('pe-sort').value, 10) || 1000,
+          image_url: imageUrl
+        };
+        const { error } = await sb.from('products').upsert(row);
+        if (error) return showToast(friendlyError(error), 'error');
+
+        // Tidy up the old photo if it was replaced or removed
+        if (oldUrl && oldUrl !== imageUrl) {
+          const oldPath = storagePathFromPublicUrl(oldUrl);
+          if (oldPath) sb.storage.from('product-images').remove([oldPath]).catch(() => {});
+        }
+        await loadAdminProducts();
+        closeProductEditor();
+        renderAdmin(false);
+        showToast(editingProduct ? 'Product updated' : `${name} added to your store`);
+      });
+    }
+
+    async function deleteProduct(btn) {
+      const p = editingProduct;
+      if (!p) return;
+      if (!confirm(`Delete "${p.name}"? This can't be undone. Past orders keep their details.\n\nTip: to hide it temporarily, untick "Show on website" instead.`)) return;
+      await busy(btn, 'Deleting…', async () => {
+        const { error } = await sb.from('products').delete().eq('id', p.id);
+        if (error) return showToast(friendlyError(error), 'error');
+        const path = storagePathFromPublicUrl(p.image);
+        if (path) sb.storage.from('product-images').remove([path]).catch(() => {});
+        await loadAdminProducts();
+        closeProductEditor();
+        renderAdmin(false);
+        showToast('Product deleted');
+      });
+    }
+
+    async function importBuiltinCatalog(btn) {
+      const status = document.getElementById('import-status');
+      await busy(btn, 'Importing…', async () => {
+        const rows = [];
+        for (let i = 0; i < BUILTIN_PRODUCTS.length; i++) {
+          const p = BUILTIN_PRODUCTS[i];
+          status.textContent = `Uploading photo ${i + 1} of ${BUILTIN_PRODUCTS.length}…`;
+          let imageUrl = null;
+          if (p.image && p.image.startsWith('data:')) {
+            try {
+              const blob = await (await fetch(p.image)).blob();
+              const ext = blob.type === 'image/png' ? 'png' : blob.type === 'image/webp' ? 'webp' : 'jpg';
+              const path = `${p.id}.${ext}`;
+              const up = await sb.storage.from('product-images').upload(path, blob, { contentType: blob.type || 'image/jpeg', upsert: true });
+              if (up.error) throw up.error;
+              imageUrl = sb.storage.from('product-images').getPublicUrl(path).data.publicUrl;
+            } catch (e) {
+              status.textContent = `Photo for ${p.name} failed: ${friendlyError(e)}`;
+              return;
+            }
+          } else if (p.image) imageUrl = p.image;
+          rows.push({
+            id: p.id, name: p.name, brand: p.brand, category: p.category,
+            price: p.price, in_stock: !!p.inStock && p.price != null, visible: true,
+            rating: p.rating || null, description: p.desc || null, specs: p.specs || [],
+            watts: Number(p.watts) || 0, kwh_capacity: p.kwhCapacity ?? null,
+            sort_order: (i + 1) * 10, image_url: imageUrl
+          });
+        }
+        status.textContent = 'Saving products…';
+        const { error } = await sb.from('products').upsert(rows);
+        if (error) { status.textContent = 'Import failed: ' + friendlyError(error); return; }
+        await loadAdminProducts();
+        renderAdmin(false);
+        showToast(`Imported ${rows.length} products. You can now edit them.`);
+      });
+    }
+
+
     // Initialize
     document.getElementById('year').textContent = new Date().getFullYear();
     updateCartBadge();
@@ -2768,6 +3239,7 @@
     renderAppliances();
     updateCalculator();
     renderAccountSlot();
+    loadCatalogFromDb();
     initAuth().finally(checkAdminHash);
   </script>
 </body>
